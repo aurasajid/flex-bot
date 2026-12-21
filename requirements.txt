@@ -1,0 +1,27 @@
+# Core Telegram Library
+Telethon==1.36.0
+
+# Environment Variables
+python-dotenv==1.1.1
+
+# Web Admin Panel & REST API
+fastapi==0.115.0
+uvicorn==0.30.6
+Jinja2==3.1.6
+python-multipart==0.0.9
+
+# HTTP Requests & API Calls
+requests==2.31.0
+aiohttp==3.14.5
+httpx==0.27.2
+curl_cffi
+
+# Date/Time & System Telemetry
+python-dateutil==4.0.0
+tzdata
+psutil==5.9.8
+
+# Optional / Media / Migration
+pillow==13.0.0
+cryptography
+motor

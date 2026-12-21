@@ -1,0 +1,1384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ bot_name }} - Operations Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-sidebar: #0f0f10;
+      --bg-page: #141415;
+      --bg-card: #19191b;
+      --bg-raised: #232325;
+      --border: rgba(237, 237, 237, 0.08);
+      --border-strong: rgba(237, 237, 237, 0.16);
+      --text-primary: #ededed;
+      --text-secondary: #a1a1a6;
+      --text-muted: #85858b;
+      --accent: #10b981;
+      --positive: #4cc38a;
+      --negative: #e5484d;
+      --warning: #eab308;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      display: flex;
+      min-height: 100vh;
+    }
+    .mono { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    /* Sidebar */
+    .sidebar {
+      width: 248px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 8px 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .brand-title { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .dot.ok { background: var(--accent); }
+    .dot.err { background: var(--negative); }
+
+    .nav-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 12px 10px 6px;
+    }
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .nav-btn {
+      height: 36px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 400;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+    }
+    .nav-btn svg { color: var(--text-muted); flex-shrink: 0; }
+    .nav-btn:hover { background: rgba(255,255,255,0.03); color: var(--text-primary); }
+    .nav-btn.active {
+      background: var(--bg-raised);
+      border-color: var(--border);
+      color: var(--text-primary);
+      font-weight: 500;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08);
+    }
+    .nav-btn.active svg { color: var(--accent); }
+
+    .sidebar-foot {
+      margin-top: auto;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .operator-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 0 4px;
+    }
+    .credit-line {
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 0 4px;
+    }
+
+    /* Main Layout */
+    .main-wrap {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .topbar {
+      height: 56px;
+      border-bottom: 1px solid var(--border);
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: var(--bg-page);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .mobile-menu-btn {
+      display: none;
+      width: 36px;
+      height: 36px;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg-raised);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text-primary);
+      cursor: pointer;
+    }
+    .page-title { font-size: 16px; font-weight: 500; }
+    .topbar-right { display: flex; align-items: center; gap: 12px; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .content {
+      width: 100%;
+      max-width: 1440px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .section { display: none; flex-direction: column; gap: 24px; }
+    .section.active { display: flex; }
+
+    /* Grid & Cards */
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr;
+      gap: 16px;
+    }
+    .equal-two {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .card-title { font-size: 15px; font-weight: 500; }
+    .card-sub { font-size: 13px; color: var(--text-muted); }
+
+    .stat-label { font-size: 13px; color: var(--text-secondary); margin-bottom: 8px; }
+    .stat-val { font-size: 28px; font-weight: 500; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .stat-meta { font-size: 12px; color: var(--text-muted); margin-top: 8px; }
+
+    /* Buttons & Inputs */
+    .btn {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-raised);
+      color: var(--text-primary);
+      transition: background-color 140ms var(--ease), opacity 140ms var(--ease), transform 120ms var(--ease);
+    }
+    .btn:hover { background: #2c2c2f; }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--text-primary);
+      color: #141415;
+      border-color: transparent;
+    }
+    .btn-primary:hover { background: #dcdcdc; }
+    .btn-danger {
+      background: rgba(229, 72, 77, 0.14);
+      border-color: rgba(229, 72, 77, 0.28);
+      color: #fda4af;
+    }
+    .btn-danger:hover { background: rgba(229, 72, 77, 0.22); }
+    .btn-sm { height: 32px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+
+    input[type="text"], input[type="number"], input[type="url"], select {
+      height: 36px;
+      padding: 0 12px;
+      background: var(--bg-raised);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--border-strong); }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 13px;
+    }
+    th {
+      padding: 10px 14px;
+      color: var(--text-muted);
+      font-weight: 500;
+      font-size: 12px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255,255,255,0.01);
+      white-space: nowrap;
+    }
+    td {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-secondary);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .td-primary { color: var(--text-primary); font-weight: 500; }
+
+    /* Badges & Bars */
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-raised);
+      color: var(--text-secondary);
+    }
+    .tag.ok { color: var(--positive); border-color: rgba(76, 195, 138, 0.25); background: rgba(76, 195, 138, 0.08); }
+    .tag.err { color: var(--negative); border-color: rgba(229, 72, 77, 0.25); background: rgba(229, 72, 77, 0.08); }
+    .tag.warn { color: var(--warning); border-color: rgba(234, 179, 8, 0.25); background: rgba(234, 179, 8, 0.08); }
+
+    .bar-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 4px;
+      background: var(--bg-raised);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 4px;
+      transition: width 260ms var(--ease);
+    }
+
+    /* UID API Pipeline Cards */
+    .api-row {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      background: rgba(255,255,255,0.015);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .api-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .api-fields {
+      display: grid;
+      grid-template-columns: 2fr 90px 100px auto;
+      gap: 12px;
+      align-items: end;
+    }
+    .field-grp { display: flex; flex-direction: column; gap: 6px; }
+    .field-grp label { font-size: 12px; color: var(--text-muted); }
+
+    /* Modules grid */
+    .modules-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 10px;
+    }
+    .mod-item {
+      height: 44px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-raised);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Toggle Switch */
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      cursor: pointer;
+      background: #323236;
+      border-radius: 12px;
+      transition: background-color 160ms var(--ease);
+    }
+    .slider:before {
+      content: "";
+      position: absolute;
+      height: 14px;
+      width: 14px;
+      left: 3px;
+      bottom: 3px;
+      background: var(--text-primary);
+      border-radius: 50%;
+      transition: transform 160ms var(--ease);
+    }
+    .switch input:checked + .slider { background: var(--accent); }
+    .switch input:checked + .slider:before { transform: translateX(16px); }
+
+    /* Logs */
+    .log-box {
+      background: #0f0f10;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      max-height: 420px;
+      overflow-y: auto;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+    .log-line {
+      padding: 4px 6px;
+      border-radius: 4px;
+      display: grid;
+      grid-template-columns: 164px 72px 1fr;
+      gap: 10px;
+    }
+    .log-line:hover { background: rgba(255,255,255,0.03); }
+    .lvl-ERROR, .lvl-CRITICAL { color: var(--negative); }
+    .lvl-WARNING { color: var(--warning); }
+    .lvl-INFO { color: var(--positive); }
+
+    /* Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 460px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .toast {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      background: var(--bg-raised);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      display: none;
+      z-index: 60;
+    }
+
+    @media (max-width: 980px) {
+      .sidebar {
+        position: fixed;
+        left: -260px;
+        z-index: 40;
+        transition: left 200ms var(--ease);
+      }
+      .sidebar.open { left: 0; }
+      .mobile-menu-btn { display: inline-flex; }
+      .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .two-col, .equal-two { grid-template-columns: 1fr; }
+      .api-fields { grid-template-columns: 1fr; }
+      .log-line { grid-template-columns: 1fr; gap: 2px; }
+    }
+  </style>
+</head>
+<body>
+  <aside id="sidebar" class="sidebar">
+    <div class="brand">
+      <span id="sidebarBotDot" class="dot"></span>
+      <span class="brand-title">{{ bot_name }}</span>
+    </div>
+
+    <div class="nav-label">Operations</div>
+    <nav class="nav-list">
+      <button class="nav-btn active" data-tab="overview">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+        <span>Dashboard</span>
+      </button>
+      <button class="nav-btn" data-tab="apis">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+        <span>UID APIs</span>
+      </button>
+      <button class="nav-btn" data-tab="users">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>Users & groups</span>
+      </button>
+      <button class="nav-btn" data-tab="config">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span>Configuration</span>
+      </button>
+      <button class="nav-btn" data-tab="system">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>
+        <span>System & logs</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="operator-meta">
+        <span>Signed in as</span>
+        <span class="mono">{{ admin_user }}</span>
+      </div>
+      <div class="credit-line">Credit: <span id="sidebarCredit">{{ developer_credit }}</span></div>
+      <button id="logoutBtn" class="btn btn-sm" style="width:100%;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+        <span>Sign out</span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="main-wrap">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="mobileMenuBtn" class="mobile-menu-btn" aria-label="Menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+        </button>
+        <div id="pageTitle" class="page-title">Dashboard</div>
+      </div>
+      <div class="topbar-right">
+        <div class="status-pill">
+          <span id="topBotDot" class="dot"></span>
+          <span id="topBotText">Checking connection</span>
+        </div>
+        <button id="refreshBtn" class="btn btn-sm">Refresh</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <!-- OVERVIEW SECTION -->
+      <section id="tab-overview" class="section active">
+        <div class="stat-grid">
+          <div class="card">
+            <div class="stat-label">Registered users</div>
+            <div id="statUsers" class="stat-val">0</div>
+            <div id="statUsersMeta" class="stat-meta">0 special, 0 with due</div>
+          </div>
+          <div class="card">
+            <div class="stat-label">Total balance</div>
+            <div id="statBalance" class="stat-val">0.00</div>
+            <div id="statDueMeta" class="stat-meta">Due: 0.00 BDT</div>
+          </div>
+          <div class="card">
+            <div class="stat-label">Inventory stock</div>
+            <div id="statStock" class="stat-val">0</div>
+            <div id="statProdMeta" class="stat-meta">0 products configured</div>
+          </div>
+          <div class="card">
+            <div class="stat-label">Uptime</div>
+            <div id="statUptime" class="stat-val">0s</div>
+            <div id="statRuntimeMeta" class="stat-meta">Python runtime</div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">UID lookup fallback pipeline</div>
+                <div class="card-sub">Ordered by priority; automatic failover on timeout or error</div>
+              </div>
+              <button class="btn btn-sm" onclick="switchTab('apis')">Configure</button>
+            </div>
+            <div id="overviewApiList" style="display:flex;flex-direction:column;gap:12px;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Telegram & runtime status</div>
+                <div class="card-sub">Live connection and loaded command modules</div>
+              </div>
+            </div>
+            <div id="runtimeList" style="display:flex;flex-direction:column;gap:10px;font-size:13px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Recent warnings and errors</div>
+              <div class="card-sub">Latest diagnostic events captured by application logging</div>
+            </div>
+            <button class="btn btn-sm" onclick="switchTab('system')">View all logs</button>
+          </div>
+          <div id="overviewErrors" class="log-box" style="max-height:240px;"></div>
+        </div>
+      </section>
+
+      <!-- UID APIS SECTION -->
+      <section id="tab-apis" class="section">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Live UID lookup probe</div>
+              <div class="card-sub">Verify player name resolution across the fallback chain or a specific provider</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <input id="testUidInput" type="text" placeholder="Enter Free Fire UID (e.g. 2232962333)" style="width:260px;">
+            <select id="testApiSelect">
+              <option value="">Automatic fallback chain</option>
+              <option value="api_1">API 1 only</option>
+              <option value="api_2">API 2 only</option>
+              <option value="api_3">API 3 only</option>
+            </select>
+            <button id="runUidTestBtn" class="btn btn-primary">Test lookup</button>
+            <span id="testUidResult" class="mono" style="font-size:12px;color:var(--text-secondary);"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">UID endpoint configuration</div>
+              <div class="card-sub">Adjust priorities, timeouts, URLs, and monitor per-API failure rates</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button id="resetMetricsBtn" class="btn btn-sm">Reset stats</button>
+              <button id="saveApisBtn" class="btn btn-primary btn-sm">Save endpoints</button>
+            </div>
+          </div>
+          <div id="apisContainer" style="display:flex;flex-direction:column;gap:12px;"></div>
+        </div>
+      </section>
+
+      <!-- USERS & GROUPS SECTION -->
+      <section id="tab-users" class="section">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Registered users</div>
+              <div class="card-sub">Search users, adjust balances or due limits, and update status</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <input id="userSearchInput" type="text" placeholder="Search ID, name, or group" style="width:220px;">
+              <select id="userStatusFilter">
+                <option value="all">All statuses</option>
+                <option value="Regular">Regular</option>
+                <option value="Special">Special</option>
+              </select>
+              <button id="searchUsersBtn" class="btn btn-sm">Search</button>
+              <button id="openAddUserBtn" class="btn btn-primary btn-sm">Add user</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>User ID</th>
+                  <th>Name</th>
+                  <th>Group ID</th>
+                  <th>Status</th>
+                  <th>Balance</th>
+                  <th>Due / Limit</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="usersTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Authorized groups and access permissions</div>
+              <div class="card-sub">IDs permitted in regular_users for voucher & group commands</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <input id="newGroupInput" type="text" placeholder="Group or user ID (e.g. -100...)" style="width:220px;">
+              <button id="addGroupBtn" class="btn btn-primary btn-sm">Authorize</button>
+            </div>
+          </div>
+          <div id="groupsList" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
+        </div>
+      </section>
+
+      <!-- CONFIGURATION SECTION -->
+      <section id="tab-config" class="section">
+        <div class="equal-two">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Operational settings & branding</div>
+                <div class="card-sub">Updates .env and live runtime settings without exposing secrets</div>
+              </div>
+              <button id="saveConfigBtn" class="btn btn-primary btn-sm">Save settings</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div class="field-grp">
+                <label>Developer credit (DEVELOPER_CREDIT)</label>
+                <input id="cfgCredit" type="text">
+              </div>
+              <div class="field-grp">
+                <label>Bot display name (BOT_NAME)</label>
+                <input id="cfgBotName" type="text">
+              </div>
+              <div class="equal-two">
+                <div class="field-grp">
+                  <label>Command prefix</label>
+                  <input id="cfgPrefix" type="text">
+                </div>
+                <div class="field-grp">
+                  <label>UID cache TTL (seconds)</label>
+                  <input id="cfgCacheTtl" type="number" min="0" max="3600">
+                </div>
+              </div>
+              <div class="equal-two">
+                <div class="field-grp">
+                  <label>Log level</label>
+                  <select id="cfgLogLevel">
+                    <option value="INFO">INFO</option>
+                    <option value="WARNING">WARNING</option>
+                    <option value="ERROR">ERROR</option>
+                    <option value="DEBUG">DEBUG</option>
+                  </select>
+                </div>
+                <div class="field-grp">
+                  <label>Baki (credit) system</label>
+                  <select id="cfgBaki">
+                    <option value="on">Enabled</option>
+                    <option value="off">Disabled</option>
+                  </select>
+                </div>
+              </div>
+              <div class="mod-item">
+                <span>Auto UID lookup on 7-12 digit messages</span>
+                <label class="switch">
+                  <input id="cfgAutoCid" type="checkbox">
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="mod-item">
+                <span>Background DataDome cookie generator</span>
+                <label class="switch">
+                  <input id="cfgCookieGen" type="checkbox">
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Integration & secret status</div>
+                <div class="card-sub">Credentials remain masked inside .env and are never exposed</div>
+              </div>
+            </div>
+            <div id="safeEnvList" style="display:flex;flex-direction:column;gap:10px;font-size:13px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Command modules</div>
+              <div class="card-sub">Enable or disable individual bot command modules dynamically</div>
+            </div>
+          </div>
+          <div id="modulesGrid" class="modules-grid"></div>
+        </div>
+      </section>
+
+      <!-- SYSTEM & LOGS SECTION -->
+      <section id="tab-system" class="section">
+        <div class="equal-two">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Database health</div>
+                <div class="card-sub">SQLite WAL connection and table row counts</div>
+              </div>
+            </div>
+            <div id="dbHealthBox" style="display:flex;flex-direction:column;gap:10px;font-size:13px;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Background tasks & controls</div>
+                <div class="card-sub">Active asyncio tasks and safe lifecycle actions</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button id="reloadCmdsBtn" class="btn btn-sm">Reload modules</button>
+                <button id="safeRestartBtn" class="btn btn-danger btn-sm">Safe restart</button>
+              </div>
+            </div>
+            <div id="tasksBox" style="display:flex;flex-direction:column;gap:10px;font-size:13px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Application logs</div>
+              <div class="card-sub">Redacted live ring buffer (secrets and session strings masked)</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="logLevelFilter">
+                <option value="ALL">All levels</option>
+                <option value="INFO">INFO</option>
+                <option value="WARNING">WARNING</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+              <button id="refreshLogsBtn" class="btn btn-sm">Refresh</button>
+              <button id="clearLogsBtn" class="btn btn-sm">Clear buffer</button>
+            </div>
+          </div>
+          <div id="systemLogsBox" class="log-box"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- User Edit/Create Modal -->
+  <div id="userModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="card-header" style="margin-bottom:0;">
+        <div id="userModalTitle" class="card-title">Edit user</div>
+        <button class="btn btn-sm" onclick="closeUserModal()">Close</button>
+      </div>
+      <div class="field-grp">
+        <label>User ID</label>
+        <input id="mUserId" type="text">
+      </div>
+      <div class="field-grp">
+        <label>Name</label>
+        <input id="mUserName" type="text">
+      </div>
+      <div class="equal-two">
+        <div class="field-grp">
+          <label>Group ID</label>
+          <input id="mUserGroup" type="text">
+        </div>
+        <div class="field-grp">
+          <label>Status</label>
+          <select id="mUserStatus">
+            <option value="Regular">Regular</option>
+            <option value="Special">Special</option>
+          </select>
+        </div>
+      </div>
+      <div class="equal-two">
+        <div class="field-grp">
+          <label>Balance (BDT)</label>
+          <input id="mUserBalance" type="number" step="0.01">
+        </div>
+        <div class="field-grp">
+          <label>Due balance (BDT)</label>
+          <input id="mUserDue" type="number" step="0.01">
+        </div>
+      </div>
+      <div class="field-grp">
+        <label>Due limit (BDT)</label>
+        <input id="mUserDueLimit" type="number" step="0.01">
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn" onclick="closeUserModal()">Cancel</button>
+        <button id="saveUserBtn" class="btn btn-primary">Save user</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const CSRF_TOKEN = {{ csrf_token | tojson }};
+    let currentTab = 'overview';
+    let userModalMode = 'edit';
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3000);
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      })[c]);
+    }
+
+    function fmtUptime(sec) {
+      sec = Math.floor(sec || 0);
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      if (d > 0) return `${d}d ${h}h ${m}m`;
+      if (h > 0) return `${h}h ${m}m ${s}s`;
+      if (m > 0) return `${m}m ${s}s`;
+      return `${s}s`;
+    }
+
+    async function api(url, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {});
+      if (opts.method && opts.method !== 'GET') {
+        headers['X-CSRF-Token'] = CSRF_TOKEN;
+        if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+      }
+      const res = await fetch(url, { ...opts, headers });
+      if (res.status === 401) {
+        window.location.href = '/admin/login';
+        throw new Error('Session expired');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+      return data;
+    }
+
+    function switchTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+      document.querySelectorAll('.section').forEach(s => s.classList.toggle('active', s.id === `tab-${tab}`));
+      const titles = {
+        overview: 'Dashboard',
+        apis: 'UID APIs',
+        users: 'Users and groups',
+        config: 'Configuration',
+        system: 'System and logs'
+      };
+      document.getElementById('pageTitle').textContent = titles[tab] || 'Dashboard';
+      document.getElementById('sidebar').classList.remove('open');
+      loadActiveTab();
+    }
+
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    document.getElementById('mobileMenuBtn').addEventListener('click', () => {
+      document.getElementById('sidebar').classList.toggle('open');
+    });
+    document.getElementById('refreshBtn').addEventListener('click', loadActiveTab);
+
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+      try { await api('/admin/api/logout', { method: 'POST' }); } catch (_) {}
+      window.location.href = '/admin/login';
+    });
+
+    function renderLogLines(container, logs) {
+      if (!logs || logs.length === 0) {
+        container.innerHTML = '<div style="color:var(--text-muted);padding:8px;">No log entries recorded</div>';
+        return;
+      }
+      container.innerHTML = logs.map(l => `
+        <div class="log-line">
+          <span style="color:var(--text-muted)">${esc(l.timestamp)}</span>
+          <span class="lvl-${esc(l.level)}">${esc(l.level)}</span>
+          <span>${esc(l.message)}</span>
+        </div>
+      `).join('');
+    }
+
+    async function loadOverview() {
+      const data = await api('/admin/api/overview');
+      const connected = !!data.bot?.connected;
+      document.getElementById('sidebarBotDot').className = `dot ${connected ? 'ok' : 'err'}`;
+      document.getElementById('topBotDot').className = `dot ${connected ? 'ok' : 'err'}`;
+      document.getElementById('topBotText').textContent = connected
+        ? `Telegram connected (${data.bot.user?.username ? '@' + data.bot.user.username : data.bot.user?.first_name || 'Active'})`
+        : 'Telegram disconnected';
+
+      const st = data.stats || {};
+      document.getElementById('statUsers').textContent = st.total_users ?? 0;
+      document.getElementById('statUsersMeta').textContent = `${st.special_users ?? 0} special, ${st.due_users ?? 0} with due`;
+      document.getElementById('statBalance').textContent = Number(st.total_balance || 0).toFixed(2);
+      document.getElementById('statDueMeta').textContent = `Total due: ${Number(st.total_due || 0).toFixed(2)} BDT`;
+      document.getElementById('statStock').textContent = st.total_stock_codes ?? 0;
+      document.getElementById('statProdMeta').textContent = `${st.total_products ?? 0} products, ${st.active_api_keys ?? 0} API keys`;
+      document.getElementById('statUptime').textContent = fmtUptime(data.runtime?.uptime_sec);
+      document.getElementById('statRuntimeMeta').textContent =
+        `Python ${data.runtime?.python_version || '-'}${data.runtime?.memory_mb ? ' · ' + data.runtime.memory_mb + ' MB' : ''}`;
+
+      const apiList = document.getElementById('overviewApiList');
+      apiList.innerHTML = (data.uid_apis || []).map(a => `
+        <div class="api-row" style="padding:12px;">
+          <div class="api-row-top">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="tag mono">P${a.priority}</span>
+              <span class="td-primary">${esc(a.name)}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="mono" style="font-size:12px;color:var(--text-muted);">${a.avg_latency_ms} ms · ${a.total_requests} req</span>
+              <span class="tag ${a.enabled ? 'ok' : 'err'}">${a.enabled ? 'Enabled' : 'Disabled'}</span>
+            </div>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${a.total_requests ? a.success_rate : 100}%"></div></div>
+        </div>
+      `).join('');
+
+      const rt = document.getElementById('runtimeList');
+      const rows = [
+        ['Application status', data.app_status],
+        ['Telegram user ID', data.bot?.user?.id || 'Not connected'],
+        ['Command prefix', data.bot?.prefix || '.'],
+        ['Loaded modules', `${data.bot?.loaded_modules_count ?? 0} active / ${data.bot?.disabled_modules_count ?? 0} disabled`],
+        ['Database', data.db_health?.connected ? 'Connected' : 'Disconnected'],
+        ['OS / PID', `${data.runtime?.platform || '-'} · ${data.runtime?.pid || '-'}`],
+      ];
+      rt.innerHTML = rows.map(([k, v]) => `
+        <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);">
+          <span style="color:var(--text-muted)">${esc(k)}</span>
+          <span class="mono">${esc(v)}</span>
+        </div>
+      `).join('');
+
+      renderLogLines(document.getElementById('overviewErrors'), data.recent_errors || []);
+    }
+
+    async function loadApis() {
+      const data = await api('/admin/api/uid-apis');
+      const box = document.getElementById('apisContainer');
+      box.innerHTML = (data.apis || []).map(a => `
+        <div class="api-row" data-api-id="${esc(a.id)}">
+          <div class="api-row-top">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span class="tag mono">${esc(a.id)}</span>
+              <span class="td-primary">${esc(a.name)}</span>
+              <span class="tag">${esc(a.parser)}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;">
+              <span class="mono" style="font-size:12px;color:var(--text-muted);">
+                ${a.total_requests} total · ${a.success_count} ok · ${a.failure_count} fail · ${a.avg_latency_ms} ms
+              </span>
+              <label class="switch">
+                <input type="checkbox" class="api-enabled" ${a.enabled ? 'checked' : ''}>
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="api-fields">
+            <div class="field-grp">
+              <label>Endpoint URL template</label>
+              <input type="url" class="api-url mono" value="${esc(a.url)}">
+            </div>
+            <div class="field-grp">
+              <label>Priority</label>
+              <input type="number" class="api-priority mono" min="1" max="10" value="${a.priority}">
+            </div>
+            <div class="field-grp">
+              <label>Timeout (s)</label>
+              <input type="number" class="api-timeout mono" min="1" max="60" step="0.5" value="${a.timeout}">
+            </div>
+            <div class="field-grp">
+              <label>Last status</label>
+              <span class="mono" style="font-size:12px;color:${a.last_error ? 'var(--negative)' : 'var(--text-muted)'};">
+                ${a.last_error ? esc(a.last_error) : 'Healthy'}
+              </span>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    document.getElementById('saveApisBtn').addEventListener('click', async () => {
+      const apis = Array.from(document.querySelectorAll('#apisContainer .api-row')).map(row => ({
+        id: row.dataset.apiId,
+        url: row.querySelector('.api-url').value.trim(),
+        priority: Number(row.querySelector('.api-priority').value || 1),
+        timeout: Number(row.querySelector('.api-timeout').value || 8),
+        enabled: row.querySelector('.api-enabled').checked
+      }));
+      await api('/admin/api/uid-apis', { method: 'POST', body: JSON.stringify({ apis }) });
+      toast('UID API settings saved');
+      await loadApis();
+    });
+
+    document.getElementById('resetMetricsBtn').addEventListener('click', async () => {
+      await api('/admin/api/uid-apis/reset-metrics', { method: 'POST', body: '{}' });
+      toast('API metrics reset');
+      await loadApis();
+    });
+
+    document.getElementById('runUidTestBtn').addEventListener('click', async () => {
+      const uid = document.getElementById('testUidInput').value.trim();
+      const apiId = document.getElementById('testApiSelect').value;
+      const out = document.getElementById('testUidResult');
+      if (!uid) { toast('Enter a UID to test'); return; }
+      out.textContent = 'Querying...';
+      try {
+        const res = await api('/admin/api/uid-apis/test', {
+          method: 'POST',
+          body: JSON.stringify({ uid, api_id: apiId || null })
+        });
+        if (res.success) {
+          out.style.color = 'var(--positive)';
+          out.textContent = `${res.name} (${res.provider}, ${res.latency_ms} ms${res.region ? ', ' + res.region : ''})`;
+        } else {
+          out.style.color = 'var(--negative)';
+          out.textContent = res.error || 'Lookup failed';
+        }
+        await loadApis();
+      } catch (err) {
+        out.style.color = 'var(--negative)';
+        out.textContent = err.message;
+      }
+    });
+
+    async function loadUsers() {
+      const q = document.getElementById('userSearchInput').value.trim();
+      const status = document.getElementById('userStatusFilter').value;
+      const data = await api(`/admin/api/users?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`);
+      const tbody = document.getElementById('usersTableBody');
+      if (!data.users || data.users.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:20px;">No users found</td></tr>';
+      } else {
+        tbody.innerHTML = data.users.map(u => `
+          <tr>
+            <td class="mono td-primary">${esc(u.user_id)}</td>
+            <td class="td-primary">${esc(u.name)}</td>
+            <td class="mono">${esc(u.group_id || '-')}</td>
+            <td><span class="tag ${u.status === 'Special' ? 'ok' : ''}">${esc(u.status || 'Regular')}</span></td>
+            <td class="mono">${Number(u.balance || 0).toFixed(2)}</td>
+            <td class="mono">${Number(u.due_balance || 0).toFixed(2)} / ${Number(u.due_limit || 0).toFixed(2)}</td>
+            <td>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm" onclick='openEditUser(${JSON.stringify(u).replace(/'/g, "&#39;")})'>Edit</button>
+                <button class="btn btn-danger btn-sm" onclick="removeUser('${esc(u.user_id)}')">Delete</button>
+              </div>
+            </td>
+          </tr>
+        `).join('');
+      }
+
+      const gbox = document.getElementById('groupsList');
+      const groups = data.authorized_groups || [];
+      gbox.innerHTML = groups.length ? groups.map(g => `
+        <span class="tag mono">${esc(g)}
+          <button onclick="removeGroup('${esc(g)}')" style="background:none;border:none;color:var(--negative);cursor:pointer;font-size:12px;">x</button>
+        </span>
+      `).join('') : '<span style="color:var(--text-muted);font-size:13px;">No authorized groups recorded</span>';
+    }
+
+    document.getElementById('searchUsersBtn').addEventListener('click', loadUsers);
+    document.getElementById('userSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') loadUsers(); });
+
+    function openEditUser(u) {
+      userModalMode = 'edit';
+      document.getElementById('userModalTitle').textContent = 'Edit user';
+      const idEl = document.getElementById('mUserId');
+      idEl.value = u.user_id;
+      idEl.disabled = true;
+      document.getElementById('mUserName').value = u.name || '';
+      document.getElementById('mUserGroup').value = u.group_id || '';
+      document.getElementById('mUserStatus').value = u.status || 'Regular';
+      document.getElementById('mUserBalance').value = Number(u.balance || 0);
+      document.getElementById('mUserDue').value = Number(u.due_balance || 0);
+      document.getElementById('mUserDueLimit').value = Number(u.due_limit || 0);
+      document.getElementById('userModal').classList.add('open');
+    }
+
+    document.getElementById('openAddUserBtn').addEventListener('click', () => {
+      userModalMode = 'create';
+      document.getElementById('userModalTitle').textContent = 'Add user';
+      const idEl = document.getElementById('mUserId');
+      idEl.value = '';
+      idEl.disabled = false;
+      document.getElementById('mUserName').value = '';
+      document.getElementById('mUserGroup').value = '';
+      document.getElementById('mUserStatus').value = 'Regular';
+      document.getElementById('mUserBalance').value = 0;
+      document.getElementById('mUserDue').value = 0;
+      document.getElementById('mUserDueLimit').value = 0;
+      document.getElementById('userModal').classList.add('open');
+    });
+
+    function closeUserModal() { document.getElementById('userModal').classList.remove('open'); }
+
+    document.getElementById('saveUserBtn').addEventListener('click', async () => {
+      const uid = document.getElementById('mUserId').value.trim();
+      const payload = {
+        user_id: uid,
+        name: document.getElementById('mUserName').value.trim(),
+        group_id: document.getElementById('mUserGroup').value.trim(),
+        status: document.getElementById('mUserStatus').value,
+        balance: Number(document.getElementById('mUserBalance').value || 0),
+        due_balance: Number(document.getElementById('mUserDue').value || 0),
+        due_limit: Number(document.getElementById('mUserDueLimit').value || 0),
+      };
+      if (userModalMode === 'create') {
+        await api('/admin/api/users', { method: 'POST', body: JSON.stringify(payload) });
+        toast('User created');
+      } else {
+        await api(`/admin/api/users/${encodeURIComponent(uid)}`, { method: 'PUT', body: JSON.stringify(payload) });
+        toast('User updated');
+      }
+      closeUserModal();
+      await loadUsers();
+    });
+
+    async function removeUser(uid) {
+      if (!confirm(`Delete user ${uid}?`)) return;
+      await api(`/admin/api/users/${encodeURIComponent(uid)}`, { method: 'DELETE' });
+      toast('User deleted');
+      await loadUsers();
+    }
+
+    document.getElementById('addGroupBtn').addEventListener('click', async () => {
+      const gid = document.getElementById('newGroupInput').value.trim();
+      if (!gid) return;
+      await api('/admin/api/groups', { method: 'POST', body: JSON.stringify({ group_id: gid }) });
+      document.getElementById('newGroupInput').value = '';
+      toast('Group authorized');
+      await loadUsers();
+    });
+
+    async function removeGroup(gid) {
+      await api(`/admin/api/groups/${encodeURIComponent(gid)}`, { method: 'DELETE' });
+      toast('Authorization removed');
+      await loadUsers();
+    }
+
+    async function loadConfig() {
+      const data = await api('/admin/api/config');
+      const op = data.operational || {};
+      document.getElementById('cfgCredit').value = op.developer_credit || '';
+      document.getElementById('cfgBotName').value = op.bot_name || '';
+      document.getElementById('cfgPrefix').value = op.command_prefix || '.';
+      document.getElementById('cfgCacheTtl').value = op.uid_cache_ttl ?? 60;
+      document.getElementById('cfgLogLevel').value = op.log_level || 'INFO';
+      document.getElementById('cfgBaki').value = op.baki_system || 'on';
+      document.getElementById('cfgAutoCid').checked = !!op.auto_cid_enabled;
+      document.getElementById('cfgCookieGen').checked = !!op.cookie_generator_enabled;
+
+      const env = data.safe_env || {};
+      const safeItems = [
+        ['Telegram API credentials', env.telegram_api_configured ? 'Configured' : 'Missing'],
+        ['Telegram StringSession', env.telegram_session_configured ? 'Stored in .env' : 'Missing'],
+        ['Admin password auth', env.admin_password_configured ? 'Configured' : 'Unset'],
+        ['ZiniPay payment key', env.zinipay_configured ? 'Configured' : 'Not set'],
+        ['Topup API credentials', env.topup_api_configured ? 'Configured' : 'Not set'],
+        ['OpenRouter AI keys', env.openrouter_configured ? 'Configured' : 'Not set'],
+        ['Database path', env.db_path || '-'],
+      ];
+      document.getElementById('safeEnvList').innerHTML = safeItems.map(([k, v]) => `
+        <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);">
+          <span style="color:var(--text-muted)">${esc(k)}</span>
+          <span class="mono">${esc(v)}</span>
+        </div>
+      `).join('');
+
+      document.getElementById('modulesGrid').innerHTML = (data.modules || []).map(m => `
+        <div class="mod-item">
+          <div style="min-width:0;">
+            <div class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;">${esc(m.name)}</div>
+            <div style="font-size:11px;color:${m.status === 'failed' ? 'var(--negative)' : 'var(--text-muted)'};">${esc(m.status)}</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" ${m.enabled ? 'checked' : ''} onchange="toggleModule('${esc(m.name)}', this.checked)">
+            <span class="slider"></span>
+          </label>
+        </div>
+      `).join('');
+    }
+
+    document.getElementById('saveConfigBtn').addEventListener('click', async () => {
+      const payload = {
+        developer_credit: document.getElementById('cfgCredit').value.trim(),
+        bot_name: document.getElementById('cfgBotName').value.trim(),
+        command_prefix: document.getElementById('cfgPrefix').value.trim(),
+        uid_cache_ttl: Number(document.getElementById('cfgCacheTtl').value || 60),
+        log_level: document.getElementById('cfgLogLevel').value,
+        baki_system: document.getElementById('cfgBaki').value,
+        auto_cid_enabled: document.getElementById('cfgAutoCid').checked,
+        cookie_generator_enabled: document.getElementById('cfgCookieGen').checked,
+      };
+      await api('/admin/api/config', { method: 'POST', body: JSON.stringify(payload) });
+      if (payload.developer_credit) {
+        document.getElementById('sidebarCredit').textContent = payload.developer_credit;
+      }
+      toast('Configuration updated');
+      await loadConfig();
+    });
+
+    async function toggleModule(name, enabled) {
+      await api('/admin/api/modules/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ name, enabled })
+      });
+      toast(`Module ${name} ${enabled ? 'enabled' : 'disabled'}`);
+      await loadConfig();
+    }
+
+    async function loadSystem() {
+      const [sysData, logData] = await Promise.all([
+        api('/admin/api/system/status'),
+        api(`/admin/api/system/logs?level=${encodeURIComponent(document.getElementById('logLevelFilter').value)}`)
+      ]);
+
+      const db = sysData.db || {};
+      const tbls = db.tables || {};
+      document.getElementById('dbHealthBox').innerHTML = `
+        <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);">
+          <span style="color:var(--text-muted)">Status</span>
+          <span class="tag ${db.connected ? 'ok' : 'err'}">${db.connected ? 'Connected' : 'Error'}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);">
+          <span style="color:var(--text-muted)">Database file</span>
+          <span class="mono">${esc(db.db_path || '-')} (${Math.round((db.size_bytes || 0) / 1024)} KB)</span>
+        </div>
+        ${Object.entries(tbls).map(([t, c]) => `
+          <div style="display:flex;justify-content:space-between;padding:4px 0;">
+            <span class="mono" style="color:var(--text-secondary)">${esc(t)}</span>
+            <span class="mono">${c} rows</span>
+          </div>
+        `).join('')}
+      `;
+
+      const tasks = sysData.tasks || [];
+      document.getElementById('tasksBox').innerHTML = tasks.length ? tasks.map(t => `
+        <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);">
+          <div>
+            <div class="mono td-primary">${esc(t.name)}</div>
+            <div style="font-size:12px;color:var(--text-muted)">${esc(t.details)}</div>
+          </div>
+          <div style="text-align:right;">
+            <span class="tag ${t.state === 'running' ? 'ok' : 'warn'}">${esc(t.state)}</span>
+            <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:4px;">${fmtUptime(t.uptime_sec)}</div>
+          </div>
+        </div>
+      `).join('') : '<div style="color:var(--text-muted);">No tracked background tasks</div>';
+
+      renderLogLines(document.getElementById('systemLogsBox'), logData.logs || []);
+    }
+
+    document.getElementById('logLevelFilter').addEventListener('change', loadSystem);
+    document.getElementById('refreshLogsBtn').addEventListener('click', loadSystem);
+    document.getElementById('clearLogsBtn').addEventListener('click', async () => {
+      await api('/admin/api/system/logs/clear', { method: 'POST', body: '{}' });
+      toast('Log buffer cleared');
+      await loadSystem();
+    });
+    document.getElementById('reloadCmdsBtn').addEventListener('click', async () => {
+      const res = await api('/admin/api/system/reload-commands', { method: 'POST', body: '{}' });
+      toast(`Reloaded ${res.loaded_count} command modules`);
+      await loadSystem();
+    });
+    document.getElementById('safeRestartBtn').addEventListener('click', async () => {
+      if (!confirm('Initiate a safe graceful restart of the application?')) return;
+      await api('/admin/api/system/restart', { method: 'POST', body: '{}' });
+      toast('Graceful restart initiated');
+    });
+
+    function loadActiveTab() {
+      if (currentTab === 'overview') return loadOverview().catch(e => toast(e.message));
+      if (currentTab === 'apis') return loadApis().catch(e => toast(e.message));
+      if (currentTab === 'users') return loadUsers().catch(e => toast(e.message));
+      if (currentTab === 'config') return loadConfig().catch(e => toast(e.message));
+      if (currentTab === 'system') return loadSystem().catch(e => toast(e.message));
+    }
+
+    loadActiveTab();
+  </script>
+</body>
+</html>

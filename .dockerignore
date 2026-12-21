@@ -1,0 +1,65 @@
+# ═══════════════════════════════════════════════════════════
+#                    DOCKERIGNORE
+# ═══════════════════════════════════════════════════════════
+
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Environment files (will be provided by Dokploy)
+.env
+.env.local
+.env.*.local
+
+# Sensitive files
+serviceAccountKey.json
+firebase-credentials.json
+*-firebase-adminsdk-*.json
+*.session
+*.session-journal
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Documentation
+README.md
+docs/
+*.md
+LICENSE
+
+# Docker files
+docker-compose.yml
+.dockerignore
+
+# Logs
+*.log
+logs/
+
+# Testing
+tests/
+.pytest_cache/
+.coverage
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temporary
+*.tmp
+temp/
+tmp/
