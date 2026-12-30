@@ -699,7 +699,7 @@ def build_uc_to_diamond_message() -> str:
         "810 UC = 1240 Diamond",
         "1625 UC = 2530 Diamond",
     ]
-    return "```copy\n" + "\n".join(lines) + "\n```"
+    return "```\n" + "\n".join(lines) + "\n```"
 
 
 # ═══════════════════════════════════════════════════════════
