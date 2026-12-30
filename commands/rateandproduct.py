@@ -17,6 +17,7 @@ from firestoredb import (
     get_user,
     create_product,
     product_exists,
+    get_setting,
 )
 
 
@@ -266,10 +267,18 @@ def register(client, prefix):
                 )
                 return
 
-            default_prices = await _fetch_default_prices()
-            custom_prices  = get_all_user_product_prices(user_id) or {}
+            special_enabled = bool(get_setting("special_pricing_enabled", True))
+            user_data = get_user(user_id) or {}
+            is_special = special_enabled and str(user_data.get("status", "")).lower() == "special"
+            custom_prices = (get_all_user_product_prices(user_id) or {}) if special_enabled else {}
 
-            await event.respond(_build_price_message(default_prices, custom_prices))
+            try:
+                from services.catalog_manager import build_dynamic_rate_message
+                msg = build_dynamic_rate_message(is_special_user=is_special, custom_prices=custom_prices, html_mode=True)
+                await event.respond(msg, parse_mode="html")
+            except Exception:
+                default_prices = await _fetch_default_prices()
+                await event.respond(_build_price_message(default_prices, custom_prices))
 
         except Exception as e:
             await event.respond(f"✗ Eʀʀᴏʀ Oᴄᴄᴜʀʀᴇᴅ: {e}")
@@ -306,20 +315,31 @@ def register(client, prefix):
                 )
                 return
 
-            default_prices = await _fetch_default_prices()
-            custom_prices  = get_all_user_product_prices(target_id) or {}
-
-            msg  = _build_price_message(default_prices, custom_prices)
-            # Prepend user info line
-            user_data   = get_user(target_id) or {}
+            special_enabled = bool(get_setting("special_pricing_enabled", True))
+            user_data = get_user(target_id) or {}
             user_status = user_data.get("status", "Regular")
-            msg = (
-                f"👤 **Usᴇʀ:** {name} (`{target_id}`)\n"
-                f"▢ **Sᴛᴀᴛᴜs:** {user_status}\n"
-                "━━━━━━━━━━━━━━\n"
-            ) + msg
+            is_special = special_enabled and str(user_status).lower() == "special"
+            custom_prices = (get_all_user_product_prices(target_id) or {}) if special_enabled else {}
 
-            await event.respond(msg)
+            try:
+                import html as _html
+                from services.catalog_manager import build_dynamic_rate_message
+                msg = build_dynamic_rate_message(is_special_user=is_special, custom_prices=custom_prices, html_mode=True)
+                msg = (
+                    f"👤 <b>Usᴇʀ:</b> {_html.escape(name)} (<code>{target_id}</code>)\n"
+                    f"▢ <b>Sᴛᴀᴛᴜs:</b> {_html.escape(str(user_status))}\n"
+                    "━━━━━━━━━━━━━━\n"
+                ) + msg
+                await event.respond(msg, parse_mode="html")
+            except Exception:
+                default_prices = await _fetch_default_prices()
+                msg = _build_price_message(default_prices, custom_prices)
+                msg = (
+                    f"👤 **Usᴇʀ:** {name} (`{target_id}`)\n"
+                    f"▢ **Sᴛᴀᴛᴜs:** {user_status}\n"
+                    "━━━━━━━━━━━━━━\n"
+                ) + msg
+                await event.respond(msg)
 
         except Exception as e:
             await event.respond(f"✗ Eʀʀᴏʀ Oᴄᴄᴜʀʀᴇᴅ: {e}")
@@ -332,3 +352,9 @@ def register(client, prefix):
             await event.respond("✗ Tʜɪs Cᴏᴍᴍᴀɴᴅ Is Fᴏʀ Aᴅᴍɪɴs Oɴʟʏ!")
             return
         await event.respond("✓ **Rᴀᴛᴇs Aʀᴇ Lɪᴠᴇ!**\n\nPʀɪᴄᴇs ᴀʀᴇ ꜰᴇᴛᴄʜᴇᴅ ᴅɪʀᴇᴄᴛʟʏ ꜰʀᴏᴍ ᴛʜᴇ ᴅᴀᴛᴀʙᴀsᴇ ᴏɴ ᴇᴠᴇʀʏ request.")
+
+    # ── 3. {prefix}uctodiamond (copyable code block) ───────────────────
+    @client.on(events.NewMessage(pattern=rf"^{prefix}uctodiamond$"))
+    async def uctodiamond_handler(event):
+        from services.catalog_manager import build_uc_to_diamond_message
+        await event.respond(build_uc_to_diamond_message())

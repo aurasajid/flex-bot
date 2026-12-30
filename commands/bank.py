@@ -1,35 +1,29 @@
 """
-Bank command - Shows bank account details
+Bank command - Shows active bank account details.
 """
 
+from __future__ import annotations
+
+from telethon import events
+
+from services.bot_operations import get_active_payment_numbers
+
+
 def register(client, prefix):
-    """Register bank command"""
-    
-    from telethon import events
-    import os
-    
-    @client.on(events.NewMessage(pattern=rf'^{prefix}bank$'))
+    """Register bank command."""
+
+    @client.on(events.NewMessage(pattern=rf"^{prefix}bank$"))
     async def bank_handler(event):
-        """Handler for bank command"""
-        
         try:
-            # Get bot's information
             me = await client.get_me()
-            bot_name = me.first_name if me.first_name else "Bot"
-            
-            # Get bank details from environment variable
-            bank_details = os.getenv('BANK_DETAILS', 'Not Set')
-            
-            # Build the bank message
+            bot_name = me.first_name if me and me.first_name else "Bot"
+            bank_details = get_active_payment_numbers()["bank"]
+
             bank_message = f"""**{bot_name}'s**
 
 🏦 **Bᴀɴᴋ Aᴄᴄᴏᴜɴᴛ Dᴇᴛᴀɪʟs:-**
 
 {bank_details}"""
-            
-            # Send the message
             await event.respond(bank_message)
-            
-            
-        except Exception as e:
-            await event.respond(f"❌ Error: {str(e)}")
+        except Exception as exc:
+            await event.respond(f"❌ Error: {exc}")

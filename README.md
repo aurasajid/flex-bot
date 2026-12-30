@@ -15,12 +15,16 @@ UCBOT is a modular, production-ready Telegram userbot and operations platform bu
 - **Modular Command Loader**: Automatically discovers and registers all enabled command modules in `commands/` with case-insensitive prefix matching.
 - **Automatic Telegram Session Management (`session.py`)**: Validates existing `StringSession` tokens on startup, runs interactive phone/OTP/2FA authentication when needed, and persists `SESSION_STRING` to `.env` without clobbering unrelated settings.
 - **3-Tier UID/Name Lookup System (`services/uid_checker.py`)**: Supports three independent Free Fire UID APIs with provider-specific JSON parsers, configurable priority ordering, per-API timeouts, TTL caching, persistent metrics, and automatic failover.
-- **Web Admin Panel (`admin/`)**:
-  - **Dashboard**: Bot connection status, runtime telemetry, user & inventory totals, UID pipeline health, and recent errors.
-  - **UID APIs**: Toggle APIs, change priorities/timeouts/URLs, view latency/failure metrics, and test live UID lookups.
-  - **Users & Groups**: Search/filter users, create/edit/delete accounts, manage balances, due limits, statuses (`Regular` / `Special`), and authorized groups.
-  - **Configuration**: Manage operational flags, branding (`DEVELOPER_CREDIT`, `BOT_NAME`), log level, and enable/disable individual command modules.
-  - **System & Logs**: Live redacted log viewer, SQLite health & table row counts, background task monitoring, module reload, and safe restart.
+- **Web Admin Panel (`admin/`)** (17-section responsive control center with Dark/Light themes):
+  - **Overview**: Bot connection status, runtime telemetry, user & inventory totals, UID pipeline health, and recent warnings/errors.
+  - **User Management & Signup/Signout**: Search/filter users, create/edit/delete accounts, manage groups (`adduser`/`removeuser`/`groupchange`), toggle `Special` tiers, and view signup audit history.
+  - **Balance & Baki Limit Management**: Decimal-safe credit/deduction/override with auditable `balance_history`, per-user Baki credit limits, utilization meters, access toggles, and `baki_limit_history`.
+  - **Stock, Unipin Vouchers & Duplicate Cleanup**: Searchable/paginated voucher & shell inventory, bulk Unipin `BDMB`/`UPBD` auto-detect loader, single & bulk delete, CSV export, case-insensitive duplicate scanner, and safe cleanup keeping one valid record per code.
+  - **Pricing & Payment Settings**: Manage normal/special rates (`rate`/`ratemanage`), toggle special customer pricing, load default product catalog, view `pricing_history`, and configure bKash/Nagad/Rocket/Upay/Bank/Binance accounts.
+  - **Transaction Management**: Filterable financial audit log with before/after balances, customer/date/status filters, detail inspection, and CSV export.
+  - **Telegram Command & Response Manager**: Auto-discovers commands and configures per-command `enabled`, `response_mode` (`admin_only`, `customers_only`, `everyone`, `disabled`), visibility, and custom response templates with dynamic placeholders—while enforcing admin authorization independently.
+  - **Message Templates & Live Preview**: Customize Top-up Success, Top-up Failure, Unipin Voucher Delivery, Payment Success/Failure, Balance Addition/Deduction, and Due Cleared templates with `Decimal` precision, Unicode monospace digits (`𝟶-𝟿`), `Asia/Dhaka` timestamps, live Telegram-style preview, and strict voucher hiding on failures.
+  - **UID Lookup APIs, Bot Settings, Activity Logs & System**: Toggle APIs, change priorities/timeouts/URLs, run diagnostic UID tests (without leaking source names to Telegram customers), manage command modules, inspect redacted runtime logs, and check SQLite health.
 - **REST API (`api_routes.py`)**: API-key-protected endpoints (`/api/order/voucher`, `/api/order/shell`, `/api/order/topup`, `/api/order/status/{id}`, `/api/balance`, `/api/products`, `/api/uid-check/{uid}`).
 - **Commerce & Accounting**: Multi-product UC/Shell orders, atomic code reservation, ZiniPay payment link creation & SMS verification, due (baki) credit limits, custom per-user rates, and broadcast/forward tools.
 
@@ -48,7 +52,10 @@ UCBOT/
 ├── services/
 │   ├── __init__.py
 │   ├── runtime.py              # Shared runtime state & task registry
-│   └── uid_checker.py          # 3-API UID lookup service with fallback & cache
+│   ├── uid_checker.py          # 3-API UID lookup service with fallback & cache
+│   ├── bot_operations.py       # Shared business logic for Telegram & Admin GUI
+│   ├── command_manager.py      # Dynamic command permissions & custom responses
+│   └── templates.py            # Decimal/Unicode transaction receipt templates
 ├── utils/
 │   ├── __init__.py
 │   ├── logging_config.py       # Rotating file, console & redacted ring-buffer logs

@@ -4,18 +4,21 @@ Shell Purchase command - Buy multiple shell products in one order
 
 import os
 import asyncio
+import uuid
 from typing import Dict, List, Tuple
 from firestoredb import (
     get_user,
     get_product,
     get_user_product_price,
     get_code_count,
-    get_product_codes,
-    delete_multiple_codes,
-    add_balance,
     get_balance,
-    add_due
+    get_setting,
+    reserve_and_deliver_codes,
+    finalize_reserved_codes,
+    release_reserved_codes,
+    add_transaction_sync,
 )
+from services.bot_operations import adjust_user_balance, adjust_user_due
 
 # Product name mapping (command -> database)
 PRODUCT_MAPPING = {
@@ -219,7 +222,8 @@ def register(client, prefix):
                     
                     # Get price (custom or regular)
                     if not is_admin:
-                        custom_price = get_user_product_price(user_id, product_name)
+                        special_enabled = bool(get_setting("special_pricing_enabled", True))
+                        custom_price = get_user_product_price(user_id, product_name) if special_enabled else None
                         price_per_unit = custom_price if custom_price is not None else product.get('price', 0.0)
                         item_total = price_per_unit * quantity
                         total_price += item_total
@@ -235,21 +239,31 @@ def register(client, prefix):
                         'item_total': item_total
                     })
                 
+                order_id = f"SH-{uuid.uuid4().hex[:10].upper()}"
+                current_due_balance = float(user.get('due_balance', 0.0) or 0.0)
+                current_balance = float(get_balance(user_id) or user.get('balance', 0.0) or 0.0)
+                new_due_balance = current_due_balance
+                new_balance = current_balance
+
                 # ===== STEP 2: Handle balance/due deduction =====
                 if not is_admin:
                     if is_due_purchase:
                         # === DUE BALANCE PURCHASE ===
-                        due_limit = user.get('due_limit', 0.0)
-                        current_due_balance = user.get('due_balance', 0.0)
+                        due_limit = float(user.get('due_limit', 0.0) or 0.0)
+                        baki_enabled = bool(user.get('baki_enabled', 1))
                         available_due_credit = due_limit - current_due_balance
-                        
+
+                        if not baki_enabled:
+                            await processing_msg.edit("☒ **Dᴜᴇ Pᴜʀᴄʜᴀsᴇ Dɪsᴀʙʟᴇᴅ Fᴏʀ Yᴏᴜʀ Aᴄᴄᴏᴜɴᴛ!**")
+                            return
+
                         if due_limit <= 0:
                             await processing_msg.edit(
                                 f"☒ **Dᴜᴇ Pᴜʀᴄʜᴀsᴇ Nᴏᴛ Aᴠᴀɪʟᴀʙʟᴇ!**\n\n"
                                 f"Yᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴀ ᴅᴜᴇ ʟɪᴍɪᴛ sᴇᴛ."
                             )
                             return
-                        
+
                         if available_due_credit < total_price:
                             await processing_msg.edit(
                                 f"☒ **Iɴsᴜғғɪᴄɪᴇɴᴛ Dᴜᴇ Cʀᴇᴅɪᴛ!**\n\n"
@@ -260,22 +274,16 @@ def register(client, prefix):
                                 f"❏ Sʜᴏʀᴛ: **{total_price - available_due_credit:.2f}** BDT"
                             )
                             return
-                        
-                        # Deduct due balance FIRST
-                        due_success = add_due(user_id, total_price)
-                        
-                        if not due_success:
+
+                        due_res = adjust_user_due(
+                            user_id, "add", total_price,
+                            operator=f"tg:{user_id}", reason=f"Shell order {order_id}",
+                        )
+                        if not due_res.get("ok"):
                             await processing_msg.edit("☒ Fᴀɪʟᴇᴅ ᴛᴏ ᴜᴘᴅᴀᴛᴇ ᴅᴜᴇ ʙᴀʟᴀɴᴄᴇ!")
                             return
-                        
-                        new_due_balance = current_due_balance + total_price
-                        
+                        new_due_balance = float(due_res["new_due"])
                     else:
-                        # === REGULAR BALANCE PURCHASE ===
-                        current_balance = get_balance(user_id)
-                        if current_balance is None:
-                            current_balance = user.get('balance', 0.0)
-                        
                         if current_balance < total_price:
                             await processing_msg.edit(
                                 f"☒ **Iɴsᴜғғɪᴄɪᴇɴᴛ Bᴀʟᴀɴᴄᴇ!**\n\n"
@@ -284,65 +292,63 @@ def register(client, prefix):
                                 f"❏ Sʜᴏʀᴛ: **{total_price - current_balance:.2f}** BDT"
                             )
                             return
-                        
-                        # Deduct balance FIRST
-                        deduct_success = add_balance(user_id, -total_price)
-                        
-                        if not deduct_success:
+
+                        bal_res = adjust_user_balance(
+                            user_id, "deduct", total_price,
+                            operator=f"tg:{user_id}", reason=f"Shell order {order_id}", order_id=order_id,
+                        )
+                        if not bal_res.get("ok"):
                             await processing_msg.edit("☒ Fᴀɪʟᴇᴅ ᴛᴏ ᴅᴇᴅᴜᴄᴛ ʙᴀʟᴀɴᴄᴇ!")
                             return
-                        
-                        new_balance = current_balance - total_price
-                
-                # ===== STEP 3: Retrieve and deliver codes for each product =====
+                        new_balance = float(bal_res["new_balance"])
+
+                # ===== STEP 3: Atomically reserve & deliver codes =====
                 delivered_items = []
                 rollback_needed = False
-                
+
                 for item in order_details:
                     product_name = item['product_name']
                     quantity = item['quantity']
-                    
-                    # Get product lock
                     product_lock = get_product_lock(product_name)
-                    
                     async with product_lock:
-                        # Get codes
-                        all_codes = get_product_codes(product_name)
-                        
-                        if not all_codes or len(all_codes) < quantity:
+                        ok_alloc, codes_to_deliver, _ = reserve_and_deliver_codes(
+                            product_name, quantity, order_id, user_id, mark_delivered=False,
+                        )
+                        if not ok_alloc or len(codes_to_deliver) < quantity:
                             rollback_needed = True
                             break
-                        
-                        # Get required codes
-                        codes_to_deliver = all_codes[:quantity]
-                        
-                        # Delete codes from database
-                        delete_success = delete_multiple_codes(product_name, codes_to_deliver)
-                        
-                        if not delete_success:
-                            rollback_needed = True
-                            break
-                        
-                        # Store delivered codes
                         item['codes'] = codes_to_deliver
                         delivered_items.append(item)
-                
-                # ===== STEP 4: Handle rollback if needed =====
+
+                # ===== STEP 4: Rollback or finalize atomically =====
                 if rollback_needed:
-                    # Refund the payment
+                    release_reserved_codes(order_id)
                     if not is_admin:
                         if is_due_purchase:
-                            add_due(user_id, -total_price)
+                            adjust_user_due(user_id, "add", -total_price, operator="system", reason=f"Refund shell order {order_id}")
                         else:
-                            add_balance(user_id, total_price)
-                    
-                    # Return already delivered codes back to database
-                    for item in delivered_items:
-                        from firestoredb import add_product_codes
-                        add_product_codes(item['product_name'], item['codes'])
-                    
-                    await processing_msg.edit("☒ Fᴀɪʟᴇᴅ ᴛᴏ ᴘʀᴏᴄᴇss ᴏʀᴅᴇʀ! Pʟᴇᴀsᴇ ᴄᴏɴᴛᴀᴄᴛ ᴀᴅᴍɪɴ.")
+                            adjust_user_balance(user_id, "add", total_price, operator="system", reason=f"Refund shell order {order_id}", order_id=order_id)
+                    await processing_msg.edit("☒ Fᴀɪʟᴇᴅ ᴛᴏ ᴘʀᴏᴄᴇss ᴏʀᴅᴇʀ! Bᴀʟᴀɴᴄᴇ ʀᴇsᴛᴏʀᴇᴅ.")
                     return
+
+                finalize_reserved_codes(order_id, user_id, final_status="delivered")
+                try:
+                    pkg_summary = ", ".join(f"{it['product_name']} x{it['quantity']}" for it in delivered_items)
+                    add_transaction_sync(
+                        user_id=user_id,
+                        tx_type="shell_due" if is_due_purchase else "shell_order",
+                        amount=total_price,
+                        description=pkg_summary,
+                        order_id=order_id,
+                        player_name=user.get("name", "") if user else "",
+                        package_name=pkg_summary,
+                        status="success",
+                        previous_balance=current_balance if not is_admin and not is_due_purchase else 0.0,
+                        remaining_balance=new_balance if not is_admin and not is_due_purchase else 0.0,
+                        operator=f"tg:{user_id}",
+                    )
+                except Exception:
+                    pass
                 
                 # ===== STEP 5: Format and send response =====
                 # Get bot's display name

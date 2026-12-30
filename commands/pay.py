@@ -61,6 +61,9 @@ def register(client, prefix):
                 await event.respond("✗ Pᴀʏᴍᴇɴᴛ sʏsᴛᴇᴍ ɪs ɴᴏᴛ ᴄᴏɴғɪɢᴜʀᴇᴅ! Pʟᴇᴀsᴇ ᴄᴏɴᴛᴀᴄᴛ ᴀɴ ᴀᴅᴍɪɴ.")
                 return
 
+            from services.bot_operations import get_active_payment_numbers
+            nums = get_active_payment_numbers()
+
             payload = {
                 "cus_name": f"({group_name}) ({name})",
                 "cus_email": settings.zinipay_cus_email,
@@ -103,10 +106,10 @@ def register(client, prefix):
 
 ▢ Pᴀʏᴍᴇɴᴛ Mᴇᴛʜᴏᴅ
 ━━━━━━━━━━━━━━━
-➭ Bᴋᴀsʜ : {settings.bkash}❑
-➭ Nᴀɢᴀᴅ : {settings.nagad}❑
-➭ Rᴏᴄᴋᴇᴛ : {settings.rocket}❑
-➭ Uᴘᴀʏ : {settings.upay}❑
+➭ Bᴋᴀsʜ : {nums['bkash']}❑
+➭ Nᴀɢᴀᴅ : {nums['nagad']}❑
+➭ Rᴏᴄᴋᴇᴛ : {nums['rocket']}❑
+➭ Uᴘᴀʏ : {nums['upay']}❑
 
 ▣ Nᴏᴛᴇ:-
 Aғᴛᴇʀ Sᴇɴᴅ ᴍᴏɴᴇʏ/Cᴀsʜ ɪɴ,ᴡᴀɪᴛ ᴀᴛʟᴇᴀsᴛ 20 sᴇᴄᴏɴᴅs,Bᴇғᴏʀᴇ sᴇɴᴅɪɴɢ ᴛʜᴇ ᴠᴇʀɪғʏ ᴄᴏᴍᴍᴀɴᴅ.

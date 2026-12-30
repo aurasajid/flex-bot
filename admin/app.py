@@ -50,4 +50,18 @@ def create_app() -> FastAPI:
 
     app.include_router(admin_router)
     app.include_router(api_router)
+
+    try:
+        from database.sqlite_db import init_database
+        from services.command_manager import seed_default_commands
+        from services.templates import seed_default_templates
+        from services.bot_operations import seed_payment_providers_from_env
+
+        init_database()
+        seed_default_commands()
+        seed_default_templates()
+        seed_payment_providers_from_env()
+    except Exception:
+        pass
+
     return app

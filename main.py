@@ -29,7 +29,13 @@ from telethon.errors import AuthKeyError, FloodWaitError, SessionPasswordNeededE
 from admin.app import create_app
 from config.settings import ConfigError, get_settings, reload_settings, validate_startup_config
 from database.sqlite_db import close_all_connections, get_setting, init_database
+from services.bot_operations import seed_payment_providers_from_env
+from services.catalog_manager import seed_default_catalog
+from services.command_manager import ManagedTelegramClient, seed_default_commands
 from services.runtime import runtime
+from services.templates import seed_default_templates
+from services.app_config import invalidate_app_config_cache
+from services.player_profile import close_profile_http_client
 from services.uid_checker import close_http_client
 from session import TelegramSessionError, create_client, ensure_session
 from utils.logging_config import setup_logging
@@ -72,6 +78,7 @@ def load_all_commands(client: Optional[TelegramClient], logger: logging.Logger) 
     ci_prefix = make_prefix_case_insensitive(settings.command_prefix)
     loaded: List[str] = []
     failed: dict[str, str] = {}
+    managed_client = ManagedTelegramClient(client) if client is not None else None
 
     for command_file in command_files:
         if command_file in disabled:
@@ -85,8 +92,9 @@ def load_all_commands(client: Optional[TelegramClient], logger: logging.Logger) 
                 module = importlib.import_module(module_name)
 
             if hasattr(module, "register"):
-                if client is not None:
-                    module.register(client, ci_prefix)
+                if managed_client is not None:
+                    managed_client.set_module(command_file)
+                    module.register(managed_client, ci_prefix)
                 loaded.append(command_file)
             else:
                 logger.debug("Helper module %s has no register(), skipped", command_file)
@@ -158,6 +166,11 @@ async def run_application(admin_only: bool = False) -> int:
     if not init_database():
         logger.critical("Failed to initialize SQLite database; aborting startup.")
         return 1
+
+    seed_default_commands()
+    seed_default_templates()
+    seed_payment_providers_from_env()
+    seed_default_catalog()
 
     runtime.shutdown_event = asyncio.Event()
     client: Optional[TelegramClient] = None
@@ -269,6 +282,7 @@ async def run_application(admin_only: bool = False) -> int:
             except Exception as exc:
                 logger.warning("Error disconnecting Telegram client: %s", exc)
 
+        await close_profile_http_client()
         await close_http_client()
         close_all_connections()
         logger.info("Shutdown complete.")

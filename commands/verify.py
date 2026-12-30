@@ -10,12 +10,14 @@ import re
 import httpx
 
 from config.settings import get_settings
+from database.sqlite_db import add_transaction_sync
 from firestoredb import (
-    add_balance,
     delete_user_latest_invoice,
     get_user,
     get_user_latest_invoice,
 )
+from services.bot_operations import adjust_user_balance
+from services.templates import format_bd_time, render_transaction_message
 
 logger = logging.getLogger("UCBot.verify")
 
@@ -114,6 +116,27 @@ def register(client, prefix):
                 )
                 return
             
+            # Check unclaimed manual MFS TRX pool FIRST (any registered customer can use a TRX ID once)
+            try:
+                from services.manual_tx import claim_manual_transaction, find_duplicate_trx
+                manual_match = find_duplicate_trx(transaction_id)
+                if manual_match:
+                    claim_res = claim_manual_transaction(transaction_id, user_id, operator="telegram_verify")
+                    if claim_res.get("ok"):
+                        await event.respond(claim_res["receipt"])
+                        return
+                    if claim_res.get("already_used"):
+                        dup_msg = render_transaction_message(
+                            "duplicate_trx_warning",
+                            {"transaction_id": transaction_id},
+                        )
+                        await event.respond(dup_msg)
+                        return
+                    await event.respond(f"✗ {claim_res.get('error', 'Transaction ID is not available.')}")
+                    return
+            except Exception as manual_exc:
+                logger.warning("Manual TRX pool lookup error for %s: %s", transaction_id, manual_exc)
+
             # Detect gateway code from transaction ID pattern
             gateway_result = detect_gateway_code(transaction_id)
             gateway_code, gateway_name = gateway_result
@@ -371,61 +394,63 @@ def register(client, prefix):
                 
                 # Extract user details
                 user_name = payment_user_data.get('name', 'Unknown')
+                user_username = payment_user_data.get('username', '')
                 previous_balance = float(payment_user_data.get('balance', 0.0))
-                
-                # Update balance using atomic increment
-                print(f"💰 Adding {amount} to user {payment_user_id} balance...")
-                success = add_balance(payment_user_id, amount)
-                
-                if not success:
+
+                # Update balance atomically with auditable history
+                logger.info("Adding %.2f to user %s balance via invoice %s", amount, payment_user_id, invoice_id)
+                bal_res = adjust_user_balance(
+                    payment_user_id,
+                    "add",
+                    amount,
+                    operator="gateway:zinipay",
+                    reason=f"Payment {payment_method} ({transaction_id})",
+                    order_id=invoice_id,
+                )
+
+                if not bal_res.get("ok"):
                     await processing_msg.edit(
                         "✗ Fᴀɪʟᴇᴅ ᴛᴏ ᴜᴘᴅᴀᴛᴇ ʙᴀʟᴀɴᴄᴇ ɪɴ ᴅᴀᴛᴀʙᴀsᴇ! Pʟᴇᴀsᴇ ᴄᴏɴᴛᴀᴄᴛ ᴀᴅᴍɪɴ.\n\n"
                         f"Yᴏᴜʀ ᴘᴀʏᴍᴇɴᴛ ᴡᴀs ᴠᴇʀɪғɪᴇᴅ ʙᴜᴛ ʙᴀʟᴀɴᴄᴇ ᴜᴘᴅᴀᴛᴇ ғᴀɪʟᴇᴅ.\n"
                         f"**Tʀᴀɴsᴀᴄᴛɪᴏɴ ID:** `{transaction_id}`"
                     )
-                    print(f"❌ Failed to add balance for user {payment_user_id}")
+                    logger.error("Failed to add balance for user %s", payment_user_id)
                     return
-                
-                # Calculate updated balance for display
-                updated_balance = previous_balance + amount
-                
-                # Format the response message
-                response_message = f"""```
-╔════════════════════════╗
-   ✓ TRANSACTION VERIFIED
-╚════════════════════════╝
-▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
 
-❑ Nᴀᴍᴇ       : {user_name}
-❑ Mᴇᴛʜᴏᴅ      : {payment_method}
-❑ Iɴᴠᴏɪᴄᴇ ID  : {invoice_id}
+                updated_balance = bal_res["new_balance"]
+                previous_balance = bal_res["previous_balance"]
 
-➭ TʀxID       : {transaction_id}
-────────────────────────
-➦ Pᴀɪᴅ         : {amount:.2f}
-➨ Pʀᴇᴠɪᴏᴜs Bᴀʟ : {previous_balance:.2f}
-➥ Uᴘᴅᴀᴛᴇᴅ Bᴀʟ : {updated_balance:.2f}
-────────────────────────
+                add_transaction_sync(
+                    trxid=invoice_id,
+                    amount=amount,
+                    gateway=payment_method,
+                    subtype="Balance Recharge",
+                    user_id=payment_user_id,
+                    username=user_username,
+                    operator="ZiniPay",
+                    status="success",
+                    previous_balance=previous_balance,
+                    remaining_balance=updated_balance,
+                    package_name=f"Deposit ({payment_method})",
+                )
 
- ☃ Tʜᴀɴᴋ Yᴏᴜ Fᴏʀ Yᴏᴜʀ Pᴀʏᴍᴇɴᴛ ☃
-
- Pᴏᴡᴇʀᴇᴅ ʙʏ {get_settings().developer_credit}
-▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔```
-"""
-                
-                # Send the formatted response
+                response_message = render_transaction_message(
+                    "payment_success",
+                    {
+                        "ordered_by": user_name,
+                        "username": user_username,
+                        "user_id": str(payment_user_id),
+                        "time": format_bd_time(),
+                        "payment_method": payment_method,
+                        "invoice_id": invoice_id,
+                        "transaction_id": transaction_id,
+                        "amount": amount,
+                        "previous_balance": previous_balance,
+                        "remaining_balance": updated_balance,
+                    },
+                )
                 await processing_msg.edit(response_message)
-                
-                # Success logging
-                print(f"✅ Payment verified successfully")
-                print(f"   └─ User: {user_name} (ID: {metadata_user_id})")
-                print(f"   └─ Gateway: {gateway_code}")
-                print(f"   └─ Transaction: {transaction_id}")
-                print(f"   └─ Invoice: {invoice_id}")
-                print(f"   └─ Amount: {amount}")
-                print(f"   └─ Previous Balance: {previous_balance}")
-                print(f"   └─ Updated Balance: {updated_balance}")
-                print(f"   └─ Database updated successfully")
+                logger.info("Payment verified user=%s invoice=%s amount=%.2f", payment_user_id, invoice_id, amount)
                 
             except httpx.TimeoutException:
                 await processing_msg.edit(

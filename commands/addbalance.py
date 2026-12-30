@@ -1,113 +1,96 @@
 """
-Add Balance command - Admin adds balance to user accounts
+Add Balance command - Admin adds or deducts balance on user accounts.
 """
 
-import os
-from firestoredb import get_user, add_balance
+from __future__ import annotations
+
+import logging
+from decimal import Decimal
+
+from telethon import events
+
+from config.settings import get_settings
+from services.bot_operations import adjust_user_balance
+from services.templates import format_bd_time, render_transaction_message
+
+logger = logging.getLogger("UCBot.addbalance")
+
 
 def register(client, prefix):
-    """Register addbalance command"""
-    
-    from telethon import events
-    
-    @client.on(events.NewMessage(pattern=rf'^{prefix}addbalance\s+(.+)'))
+    """Register addbalance command."""
+
+    @client.on(events.NewMessage(pattern=rf"^{prefix}addbalance\s+(.+)"))
     async def addbalance_handler(event):
-        """Add balance command - Admin only"""
-        
-        # Get admin IDs from environment variable
-        admin_ids_str = os.getenv('ADMIN_IDS', '')
-        if not admin_ids_str:
+        """Add or deduct balance command - Admin only."""
+        admin_ids = get_settings().admin_ids
+        if not admin_ids:
             await event.respond("✗ Nᴏ ᴀᴅᴍɪɴs ᴀʀᴇ ᴄᴏɴғɪɢᴜʀᴇᴅ. Cᴏɴᴛᴀᴄᴛ ᴅᴇᴠ!")
             return
-        
-        # Convert comma-separated string to list of integers
-        try:
-            ADMIN_IDS = [int(id.strip()) for id in admin_ids_str.split(',') if id.strip()]
-        except ValueError:
-            await event.respond("✗ Iɴᴠᴀʟɪᴅ ᴀᴅᴍɪɴ ᴄᴏɴғɪɢᴜʀᴀᴛɪᴏɴ!")
-            return
-        
-        # Check if user is admin
-        sender_id = event.sender_id
-        if sender_id not in ADMIN_IDS:
+        if event.sender_id not in admin_ids:
             await event.respond("✗Aᴄᴄᴇss ᴅᴇɴɪᴇᴅ! Yᴏᴜ ᴀʀᴇ ɴᴏᴛ ᴀɴ ᴀᴅᴍɪɴ.")
             return
-        
+
         try:
-            # Parse command arguments
             args = event.pattern_match.group(1).strip().split()
-            
-            # Determine command format and extract data
             if len(args) == 2:
-                # Format 1: {prefix}addbalance (amount) (user_id)
                 try:
-                    amount = float(args[0])
+                    amount = Decimal(args[0])
                     user_id = int(args[1])
-                except ValueError:
-                    await event.respond("✗Iɴᴠᴀʟɪᴅ ғᴏʀᴍᴀᴛᴇ Usᴇ:\n`{prefix}addbalance` <amount> ʙʏ ʀᴇᴘʟʏɪɴɢ ᴛᴏ ᴀ ᴜsᴇʀs ᴍᴇssᴀɢᴇ. ")
+                except Exception:
+                    await event.respond(
+                        f"✗Iɴᴠᴀʟɪᴅ ғᴏʀᴍᴀᴛ Usᴇ: `{prefix}addbalance <amount> <user_id>` ᴏʀ ʀᴇᴘʟʏ."
+                    )
                     return
-                
             elif len(args) == 1:
-                # Format 2: {prefix}addbalance (amount) - reply required
                 if not event.is_reply:
-                    await event.respond("❏ Pʟᴇᴀsᴇ ʀᴇᴘʟʏ ᴛᴏ ᴀ ᴜsᴇʀs ᴍᴇssᴀɢᴇ!`")
+                    await event.respond("❏ Pʟᴇᴀsᴇ ʀᴇᴘʟʏ ᴛᴏ ᴀ ᴜsᴇʀs ᴍᴇssᴀɢᴇ!")
                     return
-                
                 try:
-                    amount = float(args[0])
-                except ValueError:
+                    amount = Decimal(args[0])
+                except Exception:
                     await event.respond("✗ Iɴᴠᴀʟɪᴅ ᴀᴍᴏᴜɴᴛ ᴘʟᴇᴀsᴇ ᴇɴᴛᴇʀ ᴀ ᴠᴀʟɪᴅ ᴀᴍᴏᴜɴᴛ.")
                     return
-                
-                # Get user ID from replied message
                 replied_msg = await event.get_reply_message()
                 user_id = replied_msg.sender_id
-                
             else:
                 await event.respond("❏ Pʟᴇᴀsᴇ ʀᴇᴘʟʏ ᴛᴏ ᴀ ᴜsᴇʀs ᴍᴇssᴀɢᴇ!")
                 return
-            
-            # Validate amount
+
             if amount == 0:
                 await event.respond("✗ Aᴍᴏᴜɴᴛ ᴄᴀɴ'ᴛ ʙᴇ ᴢᴇʀᴏ!")
                 return
-            
-            # Get user from database
-            user_data = get_user(user_id)
-            
-            if not user_data:
-                await event.respond(f"✗Usᴇʀ Iᴅ`{user_id}` ɴᴏᴛ ғᴏᴜɴᴅ ɪɴ ᴛʜᴇ ᴅᴀᴛᴀʙᴀᴇ!")
+
+            sender = await event.get_sender()
+            op_name = getattr(sender, "first_name", None) or f"Admin({event.sender_id})"
+
+            mode = "add" if amount > 0 else "deduct"
+            res = adjust_user_balance(
+                user_id,
+                mode,
+                abs(amount),
+                operator=f"tg:{event.sender_id}",
+                reason="Telegram admin adjustment",
+                allow_negative=True,
+            )
+            if not res.get("ok"):
+                await event.respond(f"✗ {res.get('error', 'Failed to update balance!')}")
                 return
-            
-            # Get previous balance
-            previous_balance = user_data.get('balance', 0.0)
-            
-            # Add balance
-            success = add_balance(user_id, amount)
-            
-            if not success:
-                await event.respond("✗ Fᴀɪʟᴇᴅ ᴛᴏ ᴜᴘᴅᴀᴛᴇ ʙᴀʟᴀɴᴄᴇ! Tʀʏ ᴀɢᴀɪɴ.")
-                return
-            
-            # Calculate new balance
-            new_balance = previous_balance + amount
-            
-            # Get user details
-            user_name = user_data.get('name', 'Unknown')
-            group_id = user_data.get('group_id', 'N/A')
-            
-            # Format amount display
-            amount_text = f"+{amount}" if amount > 0 else str(amount)
-            
-            # Send success response
-            response = f"""
-✔ Balance Updated
-❒ Aᴍᴏᴜɴᴛ ᴀᴅᴅᴇᴅ    : {amount_text}
-❒ Pʀᴇᴠɪᴏᴜs Bᴀʟᴀɴᴄᴇ : {previous_balance:.2f}
-❒ Nᴇᴡ Bᴀʟᴀɴᴄᴇ     : {new_balance:.2f}
-"""
-            await event.respond(response)
-                
-        except Exception as e:
-            await event.respond(f"✗Eʀʀᴏʀ ᴏᴄᴄᴜʀᴇᴅ! {str(e)}")
-            print(f"❌ Error in addbalance command: {e}")
+
+            tpl_key = "balance_addition" if amount > 0 else "balance_deduction"
+            msg = render_transaction_message(
+                tpl_key,
+                {
+                    "ordered_by": res["user_name"],
+                    "user_id": str(user_id),
+                    "operator": op_name,
+                    "time": format_bd_time(),
+                    "amount": abs(amount),
+                    "previous_balance": res["previous_balance"],
+                    "remaining_balance": res["new_balance"],
+                    "reason": "Telegram admin adjustment",
+                },
+            )
+            await event.respond(msg)
+        except Exception as exc:
+            logger.error("Error in addbalance command: %s", exc, exc_info=True)
+            await event.respond(f"✗Eʀʀᴏʀ ᴏᴄᴄᴜʀᴇᴅ! {exc}")

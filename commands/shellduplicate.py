@@ -3,7 +3,8 @@ Shell Duplicate command - Admin removes duplicate codes from a product
 """
 
 import os
-from firestoredb import product_exists, get_product_codes, delete_multiple_codes
+from firestoredb import product_exists, get_code_count
+from services.bot_operations import scan_duplicate_codes, cleanup_duplicate_codes
 
 # Product name mapping: command_name -> database_name
 PRODUCT_MAPPING = {
@@ -81,69 +82,33 @@ def register(client, prefix):
             
             # Send processing message
             processing_msg = await event.respond(f"⏳ Cʜᴇᴄᴋɪɴɢ Cᴏᴅᴇs Fᴏʀ **{product_name}** (Cᴏᴅᴇ: {product_code})...\n\nPʟᴇᴀsᴇ Wᴀɪᴛ...")
-            
-            # Get all codes for the product
-            codes = get_product_codes(product_name)
-            
-            if codes is None:
-                await processing_msg.edit(f"✗ Fᴀɪʟᴇᴅ Tᴏ Rᴇᴛʀɪᴇᴠᴇ Cᴏᴅᴇs Fᴏʀ **{product_name}**!")
-                return
-            
-            if not codes or len(codes) == 0:
+
+            scan = scan_duplicate_codes(product_name=product_name)
+            total_codes = int(scan.get("total_scanned", 0))
+            if total_codes == 0:
                 await processing_msg.edit(f"▢ Pʀᴏᴅᴜᴄᴛ **{product_name}** Hᴀs Nᴏ Cᴏᴅᴇs Lᴏᴀᴅᴇᴅ.")
                 return
-            
-            # Find duplicates
-            total_codes = len(codes)
-            duplicates_info = find_duplicates(codes)
-            
-            if not duplicates_info['duplicates_to_remove']:
+
+            if int(scan.get("total_duplicate_rows", 0)) == 0:
                 await processing_msg.edit(f"""
 ✓ **Nᴏ Dᴜᴘʟɪᴄᴀᴛᴇs Fᴏᴜɴᴅ!**
 
 ▢ **Pʀᴏᴅᴜᴄᴛ:** {product_name}
 ▢ **Cᴏᴅᴇ:** {product_code}
 ▢ **Tᴏᴛᴀʟ Cᴏᴅᴇs:** {total_codes}
-▢ **Uɴɪǫᴜᴇ Cᴏᴅᴇs:** {duplicates_info['unique_count']}
+▢ **Uɴɪǫᴜᴇ Cᴏᴅᴇs:** {total_codes}
 
 Aʟʟ Cᴏᴅᴇs Aʀᴇ Uɴɪǫᴜᴇ! ✨
 """)
                 return
-            
-            # Update progress message
-            await processing_msg.edit(f"⏳ Rᴇᴍᴏᴠɪɴɢ {len(duplicates_info['duplicates_to_remove'])} Dᴜᴘʟɪᴄᴀᴛᴇ Cᴏᴅᴇ(s)...\n\nPʟᴇᴀsᴇ Wᴀɪᴛ...")
-            
-            # Delete duplicates in batches
-            batch_size = 100
-            duplicates_to_remove = duplicates_info['duplicates_to_remove']
-            total_duplicates = len(duplicates_to_remove)
-            removed_count = 0
-            failed_count = 0
-            
-            for i in range(0, total_duplicates, batch_size):
-                batch = duplicates_to_remove[i:i + batch_size]
-                
-                try:
-                    if delete_multiple_codes(product_name, batch):
-                        removed_count += len(batch)
-                    else:
-                        failed_count += len(batch)
-                    
-                    # Update progress for large deletions
-                    if total_duplicates > batch_size and i + batch_size < total_duplicates:
-                        progress = min(i + batch_size, total_duplicates)
-                        await processing_msg.edit(
-                            f"⏳ Rᴇᴍᴏᴠɪɴɢ Dᴜᴘʟɪᴄᴀᴛᴇs Fʀᴏᴍ **{product_name}** (Cᴏᴅᴇ: {product_code})...\n\n"
-                            f"Pʀᴏɢʀᴇss: {progress}/{total_duplicates} ({int(progress/total_duplicates*100)}%)"
-                        )
-                except Exception as e:
-                    failed_count += len(batch)
-                    print(f"✗ Error deleting batch: {e}")
-            
-            # Delete processing message
+
+            await processing_msg.edit(f"⏳ Rᴇᴍᴏᴠɪɴɢ {scan['total_duplicate_rows']} Dᴜᴘʟɪᴄᴀᴛᴇ Cᴏᴅᴇ(s)...")
+            result = cleanup_duplicate_codes(product_name=product_name, operator=f"tg:{sender_id}")
+            removed_count = int(result.get("removed_count", 0))
+            remaining_count = get_code_count(product_name)
+
             await processing_msg.delete()
-            
-            # Send final result
+
             if removed_count > 0:
                 response = f"""
 Dᴜᴘʟɪᴄᴀᴛᴇs Rᴇᴍᴏᴠᴇᴅ ✓
@@ -151,24 +116,14 @@ Dᴜᴘʟɪᴄᴀᴛᴇs Rᴇᴍᴏᴠᴇᴅ ✓
 ▢ **Pʀᴏᴅᴜᴄᴛ:** {product_name}
 ▢ **Cᴏᴅᴇ:** {product_code}
 ▢ **Oʀɪɢɪɴᴀʟ Tᴏᴛᴀʟ:** {total_codes} codes
-▢ **Uɴɪǫᴜᴇ Cᴏᴅᴇs:** {duplicates_info['unique_count']}
-▢ **Dᴜᴘʟɪᴄᴀᴛᴇs Fᴏᴜɴᴅ:** {total_duplicates}
 ✓ **Rᴇᴍᴏᴠᴇᴅ:** {removed_count} duplicate(s)
+▢ **Rᴇᴍᴀɪɴɪɴɢ Cᴏᴅᴇs:** {remaining_count}
 """
-                if failed_count > 0:
-                    response += f"✗ **Fᴀɪʟᴇᴅ Tᴏ Rᴇᴍᴏᴠᴇ:** {failed_count}\n"
-                
-                response += f"\n▢ **Rᴇᴍᴀɪɴɪɴɢ Cᴏᴅᴇs:** {duplicates_info['unique_count']}"
-                
-                # Show duplicate statistics if available
-                if duplicates_info['duplicate_stats']:
+                details = result.get("details") or []
+                if details:
                     response += "\n\n**Dᴜᴘʟɪᴄᴀᴛᴇ Sᴛᴀᴛɪsᴛɪᴄs:**\n"
-                    for code, count in list(duplicates_info['duplicate_stats'].items())[:5]:  # Show top 5
-                        response += f"└ `{code[:8]}...` appeared {count} times\n"
-                    
-                    if len(duplicates_info['duplicate_stats']) > 5:
-                        response += f"└ ... and {len(duplicates_info['duplicate_stats']) - 5} more\n"
-                
+                    for item in details[:5]:
+                        response += f"└ `{str(item.get('code', ''))[:8]}...` removed ({item.get('duplicates_removed', 1)}x)\n"
                 await event.respond(response)
             else:
                 await event.respond(f"✗ Fᴀɪʟᴇᴅ Tᴏ Rᴇᴍᴏᴠᴇ Dᴜᴘʟɪᴄᴀᴛᴇs Fʀᴏᴍ **{product_name}**. Pʟᴇᴀsᴇ Cʜᴇᴄᴋ Tʜᴇ Lᴏɢs!")

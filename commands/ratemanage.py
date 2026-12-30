@@ -23,7 +23,11 @@ PRODUCT SHORTCUTS  (case-insensitive):
 ═══════════════════════════════════════════════════════════
 """
 
-import asyncio
+from services.bot_operations import (
+    remove_special_product_price,
+    set_global_product_price,
+    set_special_product_price,
+)
 import logging
 import os
 
@@ -171,7 +175,10 @@ def register(client, prefix: str):
             old = await db.get_product(product_name)
             old_price = old.get("bdt_price", 0.0) if old else 0.0
 
-            await db.update_product(product_name, bdt_price=price)
+            res = set_global_product_price(product_name, price, currency="bdt", operator=f"tg:{event.sender_id}")
+            if not res.get("ok"):
+                await event.respond(f"✗ {res.get('error', 'Failed to update rate')}")
+                return
 
             await event.respond(
                 f"✓ BDT Rᴀᴛᴇ Uᴘᴅᴀᴛᴇᴅ\n"
@@ -218,7 +225,10 @@ def register(client, prefix: str):
             old = await db.get_product(product_name)
             old_price = old.get("usdt_price", 0.0) if old else 0.0
 
-            await db.update_product(product_name, usdt_price=price)
+            res = set_global_product_price(product_name, price, currency="usdt", operator=f"tg:{event.sender_id}")
+            if not res.get("ok"):
+                await event.respond(f"✗ {res.get('error', 'Failed to update rate')}")
+                return
 
             await event.respond(
                 f"✓ USDT Rᴀᴛᴇ Uᴘᴅᴀᴛᴇᴅ\n"
@@ -287,7 +297,7 @@ def register(client, prefix: str):
             existing = user_doc.get("product_prices", {}).get(product_name, {})
             is_update = bool(existing.get("bdt_price") is not None)
 
-            await db.set_user_product_price(uid, product_name, bdt_price=price)
+            set_special_product_price(uid, product_name, price, currency="bdt", operator=f"tg:{event.sender_id}")
 
             diff      = abs(def_price - price)
             diff_note = f"▢ Dɪsᴄᴏᴜɴᴛ  : {_fmt(diff)} Bank" if price < def_price else \
@@ -368,7 +378,7 @@ def register(client, prefix: str):
             existing  = user_doc.get("product_prices", {}).get(product_name, {})
             is_update = bool(existing.get("usdt_price") is not None)
 
-            await db.set_user_product_price(uid, product_name, usdt_price=price)
+            set_special_product_price(uid, product_name, price, currency="usdt", operator=f"tg:{event.sender_id}")
 
             diff      = abs(def_price - price)
             diff_note = f"▢ Dɪsᴄᴏᴜɴᴛ  : {_fmt(diff, 4)} USDT" if price < def_price else \
@@ -416,7 +426,7 @@ def register(client, prefix: str):
                 )
                 return
 
-            await db.remove_user_product_price(uid, product_name)
+            remove_special_product_price(uid, product_name, operator=f"tg:{event.sender_id}")
 
             prod      = await db.get_product(product_name)
             def_price = prod.get("bdt_price", 0.0) if prod else 0.0
@@ -461,7 +471,7 @@ def register(client, prefix: str):
                 )
                 return
 
-            await db.remove_user_product_price(uid, product_name)
+            remove_special_product_price(uid, product_name, operator=f"tg:{event.sender_id}")
 
             prod      = await db.get_product(product_name)
             def_price = prod.get("usdt_price", 0.0) if prod else 0.0

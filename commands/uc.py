@@ -1,604 +1,447 @@
 """
 Combined Purchase Command Module
-- Auto Top-up (/tp) - Purchase and deliver game top-ups automatically  
-- UC Purchase (/uc) - Buy UC codes directly
-Supports both regular balance and due balance purchases
-THREAD-SAFE: Prevents duplicate code delivery across both commands
+- Auto Top-up ({prefix}tp / {prefix}tpbaki) - Purchase and deliver game top-ups automatically
+- UC Purchase ({prefix}uc / {prefix}ucbaki) - Buy UC codes directly
+Uses Decimal arithmetic, atomic code reservation, auditable balance/transaction history,
+and customizable Transaction Message Templates.
 """
+
+from __future__ import annotations
 
 import asyncio
 import logging
 import os
 import random
 import time
-from datetime import datetime
+from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 
 import aiohttp
-from zoneinfo import ZoneInfo
+from telethon import events
 
 from config.settings import get_settings
+from database.sqlite_db import (
+    add_transaction_sync,
+    finalize_reserved_codes,
+    get_code_count,
+    get_effective_price,
+    get_product,
+    get_setting,
+    get_user,
+    release_reserved_codes,
+    reserve_and_deliver_codes,
+    update_transaction_sync,
+)
+from services.bot_operations import adjust_user_balance, adjust_user_due
+from services.templates import format_bd_time, format_unicode_money, render_transaction_message
 from services.uid_checker import fetch_player_name
 
 logger = logging.getLogger("UCBot.uc")
 
-from firestoredb import (
-    get_user,
-    get_product,
-    get_user_product_price,
-    add_balance,
-    get_balance,
-    add_due,
-    get_due,
-    get_code_count,
-    get_product_codes,
-    delete_product_code,
-    delete_multiple_codes,
-)
 
-# ==================== CONFIGURATION ====================
+def get_admin_ids() -> List[int]:
+    return list(get_settings().admin_ids)
 
-def get_admin_ids():
-    """Get admin IDs from environment variable"""
-    admin_ids_str = os.getenv('ADMIN_IDS', '')
-    if admin_ids_str:
-        try:
-            return [int(id.strip()) for id in admin_ids_str.split(',') if id.strip()]
-        except ValueError:
-            return []
-    return []
 
-# Environment variables for shell products
-LITE_CODE = os.getenv('LITE_CODE', 'sgshell')
-EVO_3DAY_CODE = os.getenv('EVO_3DAY_CODE', 'shell')
-EVO_7DAY_CODE = os.getenv('EVO_7DAY_CODE', 'shell')
-EVO_30DAY_CODE = os.getenv('EVO_30DAY_CODE', 'sgshell')
-LVL6_CODE = os.getenv('LVL6_CODE', 'shell')
-LVL10_CODE = os.getenv('LVL10_CODE', 'shell')
-LVL15_CODE = os.getenv('LVL15_CODE', 'shell')
-LVL20_CODE = os.getenv('LVL20_CODE', 'shell')
-LVL25_CODE = os.getenv('LVL25_CODE', 'shell')
-LVL30_CODE = os.getenv('LVL30_CODE', 'shell')
+LITE_CODE = os.getenv("LITE_CODE", "sgshell")
+EVO_3DAY_CODE = os.getenv("EVO_3DAY_CODE", "shell")
+EVO_7DAY_CODE = os.getenv("EVO_7DAY_CODE", "shell")
+EVO_30DAY_CODE = os.getenv("EVO_30DAY_CODE", "sgshell")
+LVL6_CODE = os.getenv("LVL6_CODE", "shell")
+LVL10_CODE = os.getenv("LVL10_CODE", "shell")
+LVL15_CODE = os.getenv("LVL15_CODE", "shell")
+LVL20_CODE = os.getenv("LVL20_CODE", "shell")
+LVL25_CODE = os.getenv("LVL25_CODE", "shell")
+LVL30_CODE = os.getenv("LVL30_CODE", "shell")
 
-# ==================== SHARED LOCKS (CRITICAL FOR THREAD SAFETY) ====================
-
-# User locks prevent concurrent orders from same user
 user_locks: Dict[int, asyncio.Lock] = {}
-
-# Product locks prevent race conditions on inventory (SHARED ACROSS BOTH COMMANDS)
 product_locks: Dict[str, asyncio.Lock] = {}
 
+
 def get_user_lock(user_id: int) -> asyncio.Lock:
-    """Get or create a lock for a specific user"""
     if user_id not in user_locks:
         user_locks[user_id] = asyncio.Lock()
     return user_locks[user_id]
 
+
 def get_product_lock(product_name: str) -> asyncio.Lock:
-    """Get or create a lock for a specific product (SHARED BETWEEN COMMANDS)"""
     if product_name not in product_locks:
         product_locks[product_name] = asyncio.Lock()
     return product_locks[product_name]
 
-async def cleanup_user_lock(user_id: int, delay: int = 60):
-    """Clean up user lock after delay to prevent memory leak"""
-    await asyncio.sleep(delay)
-    user_locks.pop(user_id, None)
 
-# ==================== ORDER ID GENERATION (FIXED) ====================
+async def cleanup_user_lock(user_id: int, delay: int = 60) -> None:
+    await asyncio.sleep(delay)
+    lock = user_locks.get(user_id)
+    if lock and not lock.locked():
+        user_locks.pop(user_id, None)
+
 
 def generate_order_id() -> str:
-    """Generate unique order ID using timestamp + random suffix"""
-    timestamp = int(time.time() * 1000)  # milliseconds
-    random_suffix = random.randint(1000, 9999)
-    return f"{timestamp}{random_suffix}"
+    return f"{int(time.time() * 1000)}{random.randint(1000, 9999)}"
 
-# ==================== UTILITY FUNCTIONS ====================
 
 def format_time_taken(seconds: float) -> str:
-    """Format seconds into a readable time string"""
     if seconds < 1:
-        return f"{seconds*1000:.0f}ms"
-    elif seconds < 60:
+        return f"{seconds * 1000:.0f}ms"
+    if seconds < 60:
         return f"{seconds:.1f}s"
-    else:
-        minutes = int(seconds // 60)
-        secs = seconds % 60
-        return f"{minutes}m {secs:.1f}s"
+    minutes = int(seconds // 60)
+    secs = seconds % 60
+    return f"{minutes}m {secs:.1f}s"
 
-# ==================== PRODUCT MAPPINGS ====================
 
-# TP Command: Shell/SGShell + Voucher-based products
 TP_PRODUCT_MAPPING = {
-    # Shell/SGShell products
-    'lite': {
-        'db_name': 'Weeklylite',
-        'api_code': 'LITE',
-        'code_type': LITE_CODE,
-        'display_name': 'Weekly Lite',
-        'duration': '7 Days'
-    },
-    'evo3': {
-        'db_name': 'Evo3day',
-        'api_code': '3D',
-        'code_type': EVO_3DAY_CODE,
-        'display_name': 'EVO 3 Day',
-        'duration': '3 Days'
-    },
-    'evo7': {
-        'db_name': 'Evo7day',
-        'api_code': '7D',
-        'code_type': EVO_7DAY_CODE,
-        'display_name': 'EVO 7 Day',
-        'duration': '7 Days'
-    },
-    'evo30': {
-        'db_name': 'Evo30day',
-        'api_code': '30D',
-        'code_type': EVO_30DAY_CODE,
-        'display_name': 'EVO 30 Day',
-        'duration': '30 Days'
-    },
-    'lvl6': {
-        'db_name': 'Levelup6',
-        'api_code': '108588',
-        'code_type': LVL6_CODE,
-        'display_name': 'Level Up 6',
-        'duration': 'Permanent'
-    },
-    'lvl10': {
-        'db_name': 'Levelup10',
-        'api_code': '108589',
-        'code_type': LVL10_CODE,
-        'display_name': 'Level Up 10',
-        'duration': 'Permanent'
-    },
-    'lvl15': {
-        'db_name': 'Levelup15',
-        'api_code': '108590',
-        'code_type': LVL15_CODE,
-        'display_name': 'Level Up 15',
-        'duration': 'Permanent'
-    },
-    'lvl20': {
-        'db_name': 'Levelup20',
-        'api_code': '108591',
-        'code_type': LVL20_CODE,
-        'display_name': 'Level Up 20',
-        'duration': 'Permanent'
-    },
-    'lvl25': {
-        'db_name': 'Levelup25',
-        'api_code': '108592',
-        'code_type': LVL25_CODE,
-        'display_name': 'Level Up 25',
-        'duration': 'Permanent'
-    },
-    'lvl30': {
-        'db_name': 'Levelup30',
-        'api_code': '108593',
-        'code_type': LVL30_CODE,
-        'display_name': 'Level Up 30',
-        'duration': 'Permanent'
-    },
-    
-    # Voucher-based products (Diamond/UC) - Uses same UC inventory as /uc command
-    '25': {
-        'db_name': '25Diamond',
-        'api_code': '20UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': '25 Diamond',
-        'duration': 'Instant'
-    },
-    '50': {
-        'db_name': '50Diamond',
-        'api_code': '36UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': '50 Diamond',
-        'duration': 'Instant'
-    },
-    '115': {
-        'db_name': '115Diamond',
-        'api_code': '80UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': '115 Diamond',
-        'duration': 'Instant'
-    },
-    '240': {
-        'db_name': '240Diamond',
-        'api_code': '160UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': '240 Diamond',
-        'duration': 'Instant'
-    },
-    '610': {
-        'db_name': '610Diamond',
-        'api_code': '405UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': '610 Diamond',
-        'duration': 'Instant'
-    },
-    '1240': {
-        'db_name': '1240Diamond',
-        'api_code': '810UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': '1240 Diamond',
-        'duration': 'Instant'
-    },
-    '2530': {
-        'db_name': '2530Diamond',
-        'api_code': '1625UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': '2530 Diamond',
-        'duration': 'Instant'
-    },
-    'weekly': {
-        'db_name': 'WeeklyDiamond',
-        'api_code': '161UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': 'Weekly Diamond',
-        'duration': '7 Days'
-    },
-    'monthly': {
-        'db_name': 'MonthlyDiamond',
-        'api_code': '800UC',  # SHARED with /uc command
-        'code_type': 'voucher',
-        'display_name': 'Monthly Diamond',
-        'duration': '30 Days'
-    },
+    "lite": {"db_name": "Weeklylite", "api_code": "LITE", "code_type": LITE_CODE, "display_name": "Weekly Lite", "duration": "7 Days"},
+    "evo3": {"db_name": "Evo3day", "api_code": "3D", "code_type": EVO_3DAY_CODE, "display_name": "EVO 3 Day", "duration": "3 Days"},
+    "evo7": {"db_name": "Evo7day", "api_code": "7D", "code_type": EVO_7DAY_CODE, "display_name": "EVO 7 Day", "duration": "7 Days"},
+    "evo30": {"db_name": "Evo30day", "api_code": "30D", "code_type": EVO_30DAY_CODE, "display_name": "EVO 30 Day", "duration": "30 Days"},
+    "lvl6": {"db_name": "Levelup6", "api_code": "108588", "code_type": LVL6_CODE, "display_name": "Level Up 6", "duration": "Permanent"},
+    "lvl10": {"db_name": "Levelup10", "api_code": "108589", "code_type": LVL10_CODE, "display_name": "Level Up 10", "duration": "Permanent"},
+    "lvl15": {"db_name": "Levelup15", "api_code": "108590", "code_type": LVL15_CODE, "display_name": "Level Up 15", "duration": "Permanent"},
+    "lvl20": {"db_name": "Levelup20", "api_code": "108591", "code_type": LVL20_CODE, "display_name": "Level Up 20", "duration": "Permanent"},
+    "lvl25": {"db_name": "Levelup25", "api_code": "108592", "code_type": LVL25_CODE, "display_name": "Level Up 25", "duration": "Permanent"},
+    "lvl30": {"db_name": "Levelup30", "api_code": "108593", "code_type": LVL30_CODE, "display_name": "Level Up 30", "duration": "Permanent"},
+    "25": {"db_name": "25Diamond", "api_code": "20UC", "code_type": "voucher", "display_name": "25 Diamond", "duration": "Instant"},
+    "50": {"db_name": "50Diamond", "api_code": "36UC", "code_type": "voucher", "display_name": "50 Diamond", "duration": "Instant"},
+    "115": {"db_name": "115Diamond", "api_code": "80UC", "code_type": "voucher", "display_name": "115 Diamond", "duration": "Instant"},
+    "240": {"db_name": "240Diamond", "api_code": "160UC", "code_type": "voucher", "display_name": "240 Diamond", "duration": "Instant"},
+    "610": {"db_name": "610Diamond", "api_code": "405UC", "code_type": "voucher", "display_name": "610 Diamond", "duration": "Instant"},
+    "1240": {"db_name": "1240Diamond", "api_code": "810UC", "code_type": "voucher", "display_name": "1240 Diamond", "duration": "Instant"},
+    "2530": {"db_name": "2530Diamond", "api_code": "1625UC", "code_type": "voucher", "display_name": "2530 Diamond", "duration": "Instant"},
+    "weekly": {"db_name": "WeeklyDiamond", "api_code": "161UC", "code_type": "voucher", "display_name": "Weekly Diamond", "duration": "7 Days"},
+    "monthly": {"db_name": "MonthlyDiamond", "api_code": "800UC", "code_type": "voucher", "display_name": "Monthly Diamond", "duration": "30 Days"},
 }
 
-# UC Command: Direct UC code purchases (SHARES INVENTORY WITH TP VOUCHER PRODUCTS)
 UC_PRODUCT_MAPPING = {
-    '20': '20UC',
-    '36': '36UC',
-    '80': '80UC',
-    '160': '160UC',
-    '161': '161UC',
-    '405': '405UC',
-    '800': '800UC',
-    '810': '810UC',
-    '1625': '1625UC',
-    '2000': '2000UC',
+    "20": "20UC", "36": "36UC", "80": "80UC", "160": "160UC", "161": "161UC",
+    "405": "405UC", "800": "800UC", "810": "810UC", "1625": "1625UC", "2000": "2000UC",
 }
 
-# ==================== API CALL FUNCTIONS ====================
 
-async def call_topup_api_sync(order_id: str, player_id: str, product_info: dict, voucher_code: Optional[str] = None) -> Tuple[bool, dict, str]:
-    """
-    Call the synchronous top-up API (/topup-sync)
-    Returns: (success: bool, response_data: dict, user_name: str)
-    """
-    topup_url = os.getenv('TOPUP_URL', '')
+async def call_topup_api_sync(
+    order_id: str,
+    player_id: str,
+    product_info: dict,
+    voucher_code: Optional[str] = None,
+) -> Tuple[bool, dict, str]:
+    """Call external top-up API without exposing credentials or voucher codes in logs."""
+    settings = get_settings()
+    topup_url = settings.topup_url
     if not topup_url:
-        return False, {"error": "TOPUP_URL not configured", "should_refund": True}, "Topup is not done"
-    
+        return False, {"error": "Top-up service is not configured", "should_refund": True}, "Unknown"
+
     api_url = f"{topup_url.rstrip('/')}/topup-sync"
-    topup_api_key = os.getenv('TOPUP_API_KEY', '')
-    topup_receiver_url = os.getenv('TOPUP_RECIEVER_URL', '')
-    
-    # Build payload based on product type
-    if product_info['code_type'] == 'voucher':
-        payload = {
-            "orderid": order_id,
-            "playerid": player_id,
-            "code": voucher_code
-        }
-        print(f"🎫 Voucher API call - Order: {order_id}, Code: {voucher_code}")
+    if product_info["code_type"] == "voucher":
+        payload = {"orderid": order_id, "playerid": player_id, "code": voucher_code}
+        logger.info("Voucher top-up request order=%s uid=%s", order_id, player_id)
     else:
-        # Shell/SGShell products
-        if product_info['code_type'] == 'sgshell':
-            username = os.getenv('SG_USERNAME', '')
-            password = os.getenv('SG_PASSWORD', '')
-            autocode = os.getenv('SG_AUTOCODE', '')
-            code = 'sgshell'
+        if product_info["code_type"] == "sgshell":
+            username = os.getenv("SG_USERNAME", "")
+            password = os.getenv("SG_PASSWORD", "")
+            autocode = os.getenv("SG_AUTOCODE", "")
+            code = "sgshell"
         else:
-            username = os.getenv('INDO_USERNAME', '')
-            password = os.getenv('INDO_PASSWORD', '')
-            autocode = os.getenv('INDO_AUTOCODE', '')
-            code = 'shell'
-        
+            username = os.getenv("INDO_USERNAME", "")
+            password = os.getenv("INDO_PASSWORD", "")
+            autocode = os.getenv("INDO_AUTOCODE", "")
+            code = "shell"
+
         payload = {
             "orderid": order_id,
             "playerid": player_id,
             "code": code,
-            "url": topup_receiver_url,
-            "pacakge": product_info['api_code'],
+            "url": settings.topup_receiver_url,
+            "pacakge": product_info["api_code"],
             "username": username,
             "password": password,
-            "autocode": autocode
+            "autocode": autocode,
         }
-        print(f"🔧 Shell API call - Order: {order_id}, Type: {code}, Package: {product_info['api_code']}")
-    
-    headers = {
-        "Authorization": topup_api_key,
-        "Content-Type": "application/json"
-    }
-    
+        logger.info("Shell top-up request order=%s uid=%s pkg=%s", order_id, player_id, product_info["api_code"])
+
+    headers = {"Authorization": settings.topup_api_key, "Content-Type": "application/json"}
+
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(api_url, json=payload, headers=headers, timeout=30) as response:
                 if response.status == 200:
                     response_data = await response.json()
-                    print(f"✅ API Response - Order: {order_id}, Data: {response_data}")
-                    
-                    if product_info['code_type'] == 'voucher':
-                        batch = response_data.get('batch', [])
+                    if product_info["code_type"] == "voucher":
+                        batch = response_data.get("batch", [])
                         if batch and len(batch) > 0:
                             first_item = batch[0]
-                            is_success = first_item.get('ok', False)
-                            detail = first_item.get('detail', '')
-                            username_from_response = response_data.get('username', 'Unknown')
-                            
+                            is_success = first_item.get("ok", False)
+                            detail = first_item.get("detail", "")
+                            username_from_response = response_data.get("username", "Unknown")
                             if is_success:
                                 return True, response_data, username_from_response
-                            else:
-                                should_refund = "Used Uc Code" in detail or "Used uc code" in detail.lower()
-                                response_data['should_refund'] = should_refund
-                                return False, response_data, "Topup is not done"
-                        else:
-                            return False, {"error": "Invalid batch response", "should_refund": False}, "Topup is not done"
-                    else:
-                        status = response_data.get('status', '')
-                        if status == 'success':
-                            nickname = response_data.get('nickname', 'Unknown Player')
-                            return True, response_data, nickname
-                        else:
-                            response_data['should_refund'] = True
-                            return False, response_data, "Topup is not done"
-                else:
-                    error_text = await response.text()
-                    print(f"❌ API Error - Order: {order_id}, Status: {response.status}, Error: {error_text}")
-                    is_voucher = product_info['code_type'] == 'voucher'
-                    return False, {"error": f"API status {response.status}: {error_text}", "should_refund": not is_voucher}, "Topup is not done"
-                    
+                            should_refund = "used uc code" in detail.lower()
+                            response_data["should_refund"] = should_refund
+                            return False, response_data, "Unknown"
+                        return False, {"error": "Invalid top-up response", "should_refund": False}, "Unknown"
+
+                    status = response_data.get("status", "")
+                    if status == "success":
+                        return True, response_data, response_data.get("nickname", "Unknown")
+                    response_data["should_refund"] = True
+                    return False, response_data, "Unknown"
+
+                logger.warning("Topup API HTTP %s for order=%s", response.status, order_id)
+                is_voucher = product_info["code_type"] == "voucher"
+                return False, {"error": "Top-up provider rejected the request", "should_refund": not is_voucher}, "Unknown"
     except asyncio.TimeoutError:
-        print(f"⏱️ API Timeout - Order: {order_id}")
-        is_voucher = product_info['code_type'] == 'voucher'
-        return False, {"error": "API timeout", "should_refund": not is_voucher}, "Topup is not done"
-    except Exception as e:
-        print(f"❌ API Exception - Order: {order_id}, Error: {str(e)}")
-        is_voucher = product_info['code_type'] == 'voucher'
-        return False, {"error": str(e), "should_refund": not is_voucher}, "Topup is not done"
+        logger.warning("Topup API timeout for order=%s", order_id)
+        is_voucher = product_info["code_type"] == "voucher"
+        return False, {"error": "Top-up request timed out", "should_refund": not is_voucher}, "Unknown"
+    except Exception as exc:
+        logger.error("Topup API exception order=%s: %s", order_id, exc)
+        is_voucher = product_info["code_type"] == "voucher"
+        return False, {"error": "Unable to complete top-up request", "should_refund": not is_voucher}, "Unknown"
 
-# ==================== SHARED HELPER FUNCTIONS ====================
 
-async def handle_balance_deduction(user_id: int, user: dict, total_price: float, is_due_purchase: bool, is_admin: bool, processing_msg) -> Tuple[bool, float, float]:
-    """
-    Handle balance or due deduction
-    Returns: (success, old_balance/due, new_balance/due)
-    """
+async def handle_balance_deduction(
+    user_id: int,
+    user: dict,
+    total_price: Decimal,
+    is_due_purchase: bool,
+    is_admin: bool,
+    processing_msg,
+    order_id: str,
+) -> Tuple[bool, Decimal, Decimal]:
     if is_admin:
-        return True, 0.0, 0.0
-    
+        return True, Decimal("0"), Decimal("0")
+
     if is_due_purchase:
-        due_limit = user.get('due_limit', 0.0)
-        current_due_balance = get_due(user_id)
-        if current_due_balance is None:
-            current_due_balance = user.get('due_balance', 0.0)
-        
-        available_due_credit = due_limit - current_due_balance
-        
+        if not bool(user.get("baki_enabled", True)) or str(get_setting("baki_system", "on")).lower() != "on":
+            await processing_msg.edit("✗ **Bᴀᴋɪ Pᴜʀᴄʜᴀsᴇ Is Dɪsᴀʙʟᴇᴅ!**")
+            return False, Decimal("0"), Decimal("0")
+
+        due_limit = Decimal(str(user.get("due_limit", 0.0)))
+        current_due = Decimal(str(user.get("due_balance", 0.0)))
+        available = due_limit - current_due
+
         if due_limit <= 0:
             await processing_msg.edit(
-                f"✗ **Dᴜᴇ Pᴜʀᴄʜᴀsᴇ Nᴏᴛ Aᴠᴀɪʟᴀʙʟᴇ!**\n\n"
-                f"Yᴏᴜ Dᴏɴ'ᴛ Hᴀᴠᴇ A Dᴜᴇ Lɪᴍɪᴛ Sᴇᴛ.\n"
-                f"Pʟᴇᴀsᴇ Cᴏɴᴛᴀᴄᴛ Aᴅᴍɪɴ."
+                "✗ **Dᴜᴇ Pᴜʀᴄʜᴀsᴇ Nᴏᴛ Aᴠᴀɪʟᴀʙʟᴇ!**\n\nYᴏᴜ Dᴏɴ'ᴛ Hᴀᴠᴇ A Dᴜᴇ Lɪᴍɪᴛ Sᴇᴛ."
             )
-            return False, 0.0, 0.0
-        
-        if available_due_credit < total_price:
+            return False, Decimal("0"), Decimal("0")
+
+        if available < total_price:
             await processing_msg.edit(
                 f"✗ **Iɴsᴜғғɪᴄɪᴇɴᴛ Dᴜᴇ Cʀᴇᴅɪᴛ!**\n\n"
                 f"▢ Dᴜᴇ Lɪᴍɪᴛ: **{due_limit:.2f}** BDT\n"
-                f"▢ Cᴜʀʀᴇɴᴛ Dᴜᴇ: **{current_due_balance:.2f}** BDT\n"
-                f"▢ Aᴠᴀɪʟᴀʙʟᴇ: **{available_due_credit:.2f}** BDT\n"
+                f"▢ Cᴜʀʀᴇɴᴛ Dᴜᴇ: **{current_due:.2f}** BDT\n"
+                f"▢ Aᴠᴀɪʟᴀʙʟᴇ: **{available:.2f}** BDT\n"
                 f"▢ Rᴇǫᴜɪʀᴇᴅ: **{total_price:.2f}** BDT\n"
-                f"▢ Sʜᴏʀᴛ: **{total_price - available_due_credit:.2f}** BDT"
+                f"▢ Sʜᴏʀᴛ: **{(total_price - available):.2f}** BDT"
             )
-            return False, 0.0, 0.0
-        
-        due_success = add_due(user_id, total_price)
-        if not due_success:
-            await processing_msg.edit("✗ Fᴀɪʟᴇᴅ Tᴏ Uᴘᴅᴀᴛᴇ Dᴜᴇ Bᴀʟᴀɴᴄᴇ!")
-            return False, 0.0, 0.0
-        
-        new_due_balance = current_due_balance + total_price
-        print(f"💳 Due added - User: {user_id}, Amount: {total_price:.2f}, New: {new_due_balance:.2f}")
-        return True, current_due_balance, new_due_balance
-    
-    else:
-        current_balance = get_balance(user_id)
-        if current_balance is None:
-            current_balance = user.get('balance', 0.0)
-        
-        if current_balance < total_price:
-            await processing_msg.edit(
-                f"✗ **Iɴsᴜғғɪᴄɪᴇɴᴛ Bᴀʟᴀɴᴄᴇ!**\n\n"
-                f"▢ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ: **{current_balance:.2f}** BDT\n"
-                f"▢ Rᴇǫᴜɪʀᴇᴅ: **{total_price:.2f}** BDT\n"
-                f"▢ Sʜᴏʀᴛ: **{total_price - current_balance:.2f}** BDT"
-            )
-            return False, 0.0, 0.0
-        
-        deduct_success = add_balance(user_id, -total_price)
-        if not deduct_success:
-            await processing_msg.edit("✗ Fᴀɪʟᴇᴅ Tᴏ Dᴇᴅᴜᴄᴛ Bᴀʟᴀɴᴄᴇ!")
-            return False, 0.0, 0.0
-        
-        new_balance = current_balance - total_price
-        print(f"💰 Balance deducted - User: {user_id}, Amount: {total_price:.2f}, New: {new_balance:.2f}")
-        return True, current_balance, new_balance
+            return False, Decimal("0"), Decimal("0")
 
-def refund_balance(user_id: int, amount: float, is_due_purchase: bool, is_admin: bool) -> bool:
-    """Refund balance or due"""
+        res = adjust_user_due(user_id, "add", total_price, operator=f"user:{user_id}", reason=f"Order {order_id}")
+        if not res.get("ok"):
+            await processing_msg.edit(f"✗ {res.get('error', 'Failed to update due balance')}")
+            return False, Decimal("0"), Decimal("0")
+        return True, Decimal(str(res["previous_due"])), Decimal(str(res["new_due"]))
+
+    current_bal = Decimal(str(user.get("balance", 0.0)))
+    if current_bal < total_price:
+        await processing_msg.edit(
+            f"✗ **Iɴsᴜғғɪᴄɪᴇɴᴛ Bᴀʟᴀɴᴄᴇ!**\n\n"
+            f"▢ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ: **{current_bal:.2f}** BDT\n"
+            f"▢ Rᴇǫᴜɪʀᴇᴅ: **{total_price:.2f}** BDT\n"
+            f"▢ Sʜᴏʀᴛ: **{(total_price - current_bal):.2f}** BDT"
+        )
+        return False, Decimal("0"), Decimal("0")
+
+    res = adjust_user_balance(
+        user_id,
+        "deduct",
+        total_price,
+        operator=f"user:{user_id}",
+        reason=f"Order {order_id}",
+        order_id=order_id,
+    )
+    if not res.get("ok"):
+        await processing_msg.edit(f"✗ {res.get('error', 'Balance deduction failed')}")
+        return False, Decimal("0"), Decimal("0")
+    return True, Decimal(str(res["previous_balance"])), Decimal(str(res["new_balance"]))
+
+
+def refund_balance(
+    user_id: int,
+    amount: Decimal,
+    is_due_purchase: bool,
+    is_admin: bool,
+    order_id: str = "",
+) -> bool:
     if is_admin or amount <= 0:
         return True
-    
     if is_due_purchase:
-        success = add_due(user_id, -amount)
-        if success:
-            print(f"💳 Due refunded - User: {user_id}, Amount: {amount:.2f}")
-        else:
-            print(f"⚠️ CRITICAL: Due refund FAILED - User: {user_id}, Amount: {amount:.2f}")
-        return success
-    else:
-        success = add_balance(user_id, amount)
-        if success:
-            print(f"💰 Balance refunded - User: {user_id}, Amount: {amount:.2f}")
-        else:
-            print(f"⚠️ CRITICAL: Balance refund FAILED - User: {user_id}, Amount: {amount:.2f}")
-        return success
+        res = adjust_user_due(user_id, "add", -amount, operator="system:refund", reason=f"Refund {order_id}")
+        return bool(res.get("ok"))
+    res = adjust_user_balance(
+        user_id, "add", amount, operator="system:refund", reason=f"Refund {order_id}", order_id=order_id
+    )
+    return bool(res.get("ok"))
 
-async def get_voucher_code_atomic(product_name: str, quantity: int = 1) -> Tuple[bool, List[str], str]:
-    """
-    🔒 CRITICAL: Atomically get and delete voucher codes
-    Uses product-level lock to prevent race conditions between /tp and /uc commands
-    Returns: (success, codes_list, error_message)
-    """
+
+async def get_voucher_code_atomic(
+    product_name: str,
+    quantity: int = 1,
+    order_id: str = "",
+    user_id: int = 0,
+    mark_delivered: bool = True,
+) -> Tuple[bool, List[str], str]:
+    """Reserve/allocate voucher codes atomically under product lock + DB IMMEDIATE transaction."""
     product_lock = get_product_lock(product_name)
-    
     async with product_lock:
-        # Check stock
-        stock_count = get_code_count(product_name)
-        if stock_count is None or stock_count < quantity:
-            return False, [], f"Insufficient stock (need {quantity}, have {stock_count or 0})"
-        
-        # Get codes
-        all_codes = get_product_codes(product_name)
-        if not all_codes or len(all_codes) < quantity:
-            return False, [], "Failed to retrieve codes"
-        
-        # Select codes
-        selected_codes = all_codes[:quantity]
-        
-        # Delete codes atomically
-        if quantity == 1:
-            delete_success = delete_product_code(product_name, selected_codes[0])
-        else:
-            delete_success = delete_multiple_codes(product_name, selected_codes)
-        
-        if not delete_success:
-            return False, [], "Database error - failed to reserve codes"
-        
-        print(f"📦 Codes reserved - Product: {product_name}, Qty: {quantity}")
-        return True, selected_codes, ""
+        oid = order_id or generate_order_id()
+        return reserve_and_deliver_codes(
+            product_name, quantity, oid, user_id, mark_delivered=mark_delivered
+        )
 
-# ==================== COMMAND HANDLERS ====================
+
+async def _sender_meta(event, user_doc: Optional[dict]) -> Tuple[str, str]:
+    ordered_by = (user_doc or {}).get("name") or "User"
+    username = (user_doc or {}).get("username") or ""
+    try:
+        sender = await event.get_sender()
+        if sender:
+            fname = getattr(sender, "first_name", "") or ""
+            lname = getattr(sender, "last_name", "") or ""
+            full = f"{fname} {lname}".strip()
+            if full:
+                ordered_by = full
+            if getattr(sender, "username", None):
+                username = sender.username
+    except Exception:
+        pass
+    return ordered_by, username
+
 
 def register(client, prefix):
-    """Register both tp and uc commands"""
-    
-    from telethon import events
-    
-    # ==================== TP COMMAND ====================
-    
-    @client.on(events.NewMessage(pattern=rf'^{prefix}tp(baki)?\s+(\S+)\s+(\S+)$'))
+    """Register both tp and uc commands."""
+
+    @client.on(events.NewMessage(pattern=rf"^{prefix}tp(baki)?\s+(\S+)\s+(\S+)$"))
     async def topup_handler(event):
-        """Auto top-up command"""
-        
+        """Auto top-up command: {prefix}tp {uid} {pkg}."""
         ADMIN_IDS = get_admin_ids()
         match = event.pattern_match
         is_due_purchase = match.group(1) is not None
-        product_cmd = match.group(2).lower()
-        player_id = match.group(3)
-        
+        player_id = match.group(2).strip()
+        product_cmd = match.group(3).lower().strip()
+
         if not player_id.isdigit() or len(player_id) < 5:
-            await event.respond("✗ Iɴᴠᴀʟɪᴅ Pʟᴀʏᴇʀ ID!")
+            await event.respond(f"✗ Iɴᴠᴀʟɪᴅ Pʟᴀʏᴇʀ ID!\n\n**Usᴀɢᴇ:** `tp <uid> <pkg>` (e.g. `tp 123456789 115`)")
             return
-        
+
         if product_cmd not in TP_PRODUCT_MAPPING:
-            available = ', '.join(sorted(TP_PRODUCT_MAPPING.keys()))
+            available = ", ".join(sorted(TP_PRODUCT_MAPPING.keys()))
             await event.respond(f"✗ Iɴᴠᴀʟɪᴅ Pʀᴏᴅᴜᴄᴛ!\n\n**Aᴠᴀɪʟᴀʙʟᴇ:** {available}")
             return
-        
+
         product_info = TP_PRODUCT_MAPPING[product_cmd]
-        db_product_name = product_info['db_name']
-        is_voucher_product = product_info['code_type'] == 'voucher'
-        voucher_code_product_name = product_info['api_code'] if is_voucher_product else None
-        
+        db_product_name = product_info["db_name"]
+        is_voucher_product = product_info["code_type"] == "voucher"
+        voucher_code_product_name = product_info["api_code"] if is_voucher_product else None
+
         user_id = event.sender_id
         chat_id = str(event.chat_id)
         is_admin = user_id in ADMIN_IDS
-        
+
         if is_admin and is_due_purchase:
             await event.respond("✗ Aᴅᴍɪɴs Cᴀɴɴᴏᴛ Usᴇ Dᴜᴇ Pᴜʀᴄʜᴀsᴇ!")
             return
-        
+
         processing_msg = await event.respond("▢ 𝑷𝒓𝒐𝒄𝒆𝒔𝒔𝒊𝒏𝒈 𝒀𝒐𝒖𝒓 𝑶𝒓𝒅𝒆𝒓.....")
-        
+
         user_lock = get_user_lock(user_id)
         if user_lock.locked():
             await processing_msg.edit("▣ Yᴏᴜ Aʟʀᴇᴀᴅʏ Hᴀᴠᴇ Aɴ Oʀᴅᴇʀ Bᴇɪɴɢ Pʀᴏᴄᴇssᴇᴅ!")
             return
-        
+
         async with user_lock:
             start_time = time.time()
-            price = 0.0
+            price = Decimal("0")
             balance_deducted = False
-            order_id = None
+            order_id = generate_order_id()
             player_name = "Unknown"
-            selected_voucher_codes = []
-            old_balance = 0.0
-            new_balance = 0.0
-            
+            selected_voucher_codes: List[str] = []
+            old_balance = Decimal("0")
+            new_balance = Decimal("0")
+            ordered_by = "Admin" if is_admin else "User"
+            username = ""
+
             try:
                 asyncio.create_task(cleanup_user_lock(user_id, 60))
-                
+
                 user = get_user(user_id)
                 if not is_admin and not user:
                     await processing_msg.edit("✗ Yᴏᴜ Aʀᴇ Nᴏᴛ Rᴇɢɪsᴛᴇʀᴇᴅ!")
                     return
-                
+
+                ordered_by, username = await _sender_meta(event, user)
+
                 if not is_admin:
-                    user_group_id = user.get('group_id', '')
+                    user_group_id = user.get("group_id", "")
                     if user_group_id != chat_id:
-                        await processing_msg.edit("✗ 𝙿𝚕𝚎𝚊𝚜𝚎 𝚐𝚘 𝚝𝚘 𝚝𝚑𝚎 𝚐𝚛𝚘𝚞𝚙 𝚢𝚘𝚞 𝚊𝚛𝚎 𝚊𝚞𝚝𝚑𝚘𝚛𝚒𝚣𝚎𝚍 𝚒𝚗!")
+                        await processing_msg.edit("✗ 𝙿𝚕𝚎𝚊𝚜𝚎 𝚐𝚘 𝚝𝚘 𝚝𝚑𝚎 𝚐𝚛𝚘𝚞𝚙 𝚢𝚘𝚞 𝚊𝚛ᴇ 𝚊𝚞𝚝𝚑𝚘𝚛𝚒𝚣𝚎𝚍 𝚒𝚗!")
                         return
-                
+
                 product = get_product(db_product_name)
                 if not product:
                     await processing_msg.edit(f"✗ Pʀᴏᴅᴜᴄᴛ '{db_product_name}' Nᴏᴛ Fᴏᴜɴᴅ!")
                     return
-                
-                if is_voucher_product:
+
+                if is_voucher_product and voucher_code_product_name:
                     stock_count = get_code_count(voucher_code_product_name)
                     if stock_count is None or stock_count <= 0:
                         await processing_msg.edit(
-                            f"✗ **Sᴛᴏᴄᴋ Oᴜᴛ!**\n\n"
-                            f"▢ Pʀᴏᴅᴜᴄᴛ: **{product_info['display_name']}**\n"
-                            f"▢ Sᴛᴏᴄᴋ: **0**"
+                            f"✗ **Sᴛᴏᴄᴋ Oᴜᴛ!**\n\n▢ Pʀᴏᴅᴜᴄᴛ: **{product_info['display_name']}**\n▢ Sᴛᴏᴄᴋ: **0**"
                         )
                         return
-                
+
                 if not is_admin:
-                    custom_price = get_user_product_price(user_id, db_product_name)
-                    price = custom_price if custom_price is not None else product.get('price', 0.0)
-                    
+                    eff_price = get_effective_price(user_id, db_product_name)
+                    price = Decimal(str(eff_price if eff_price is not None else product.get("price", 0.0)))
                     success, old_balance, new_balance = await handle_balance_deduction(
-                        user_id, user, price, is_due_purchase, is_admin, processing_msg
+                        user_id, user, price, is_due_purchase, is_admin, processing_msg, order_id
                     )
                     if not success:
                         return
                     balance_deducted = True
-                
-                if is_voucher_product:
-                    code_success, selected_voucher_codes, error_msg = await get_voucher_code_atomic(
-                        voucher_code_product_name, quantity=1
+
+                if is_voucher_product and voucher_code_product_name:
+                    code_ok, selected_voucher_codes, error_msg = await get_voucher_code_atomic(
+                        voucher_code_product_name, quantity=1, order_id=order_id, user_id=user_id, mark_delivered=False
                     )
-                    
-                    if not code_success:
-                        refund_balance(user_id, price, is_due_purchase, is_admin)
+                    if not code_ok:
+                        refund_balance(user_id, price, is_due_purchase, is_admin, order_id)
                         await processing_msg.edit(
-                            f"✗ **Cᴏᴅᴇ Rᴇsᴇʀᴠᴀᴛɪᴏɴ Fᴀɪʟᴇᴅ!**\n\n"
-                            f"{error_msg}\n\n"
-                            f"✓ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ Hᴀs Bᴇᴇɴ Rᴇғᴜɴᴅᴇᴅ."
+                            f"✗ **Cᴏᴅᴇ Rᴇsᴇʀᴠᴀᴛɪᴏɴ Fᴀɪʟᴇᴅ!**\n\n{error_msg}\n\n✓ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ Hᴀs Bᴇᴇɴ Rᴇғᴜɴᴅᴇᴅ."
                         )
                         return
-                
-                order_id = generate_order_id()
+
                 selected_voucher_code = selected_voucher_codes[0] if selected_voucher_codes else None
-                
+                add_transaction_sync(
+                    trxid=order_id,
+                    amount=float(price),
+                    gateway="TopUp_Due" if is_due_purchase else ("TopUp_Admin" if is_admin else "TopUp_Balance"),
+                    subtype=product_info["display_name"],
+                    user_id=user_id,
+                    username=username,
+                    operator=ordered_by,
+                    status="pending",
+                    from_balance=float(price if not is_due_purchase and not is_admin else 0),
+                    from_due=float(price if is_due_purchase else 0),
+                    player_id=player_id,
+                    package_name=product_info["display_name"],
+                    quantity=1,
+                    unit_price=float(price),
+                    previous_balance=float(old_balance),
+                    remaining_balance=float(new_balance),
+                )
+
                 api_success, api_response, player_name = await call_topup_api_sync(
                     order_id, player_id, product_info, selected_voucher_code
                 )
@@ -606,331 +449,291 @@ def register(client, prefix):
                     looked_up = await fetch_player_name(player_id)
                     if looked_up:
                         player_name = looked_up
-                credit = get_settings().developer_credit
-                
-                time_taken = format_time_taken(time.time() - start_time)
-                
-                if api_success:
-                    # SUCCESS
-                    if is_admin:
-                        uc_code_display = f"{selected_voucher_code}\n" if selected_voucher_code else ""
-                        response = f"""```
-❍ {product_info['display_name']} 💎 TOPUP DONE ✓
-┌──────────────────────────┐
-│ Order ID : #{order_id}
-│ User     : {player_name}
-│ UID      : {player_id}
-└──────────────────────────┘
-{uc_code_display}┌──────────────────────────┐
-│ Status      : Admin Order ✓
-│ Price       : 0.00 BDT
-│ Duration    : {time_taken}
-└── ⚡ Powered by {credit} ──┘
-```✓ আপনার টপআপ সম্পন্ন হয়েছে⋆˚꩜｡"""
-                    
-                    elif is_due_purchase:
-                        uc_code_display = f"{selected_voucher_code}\n" if selected_voucher_code else ""
-                        response = f"""```
-❍ {product_info['display_name']} 💎 TOPUP DONE ✓
-┌──────────────────────────┐
-│ Order ID : #{order_id}
-│ User     : {player_name}
-│ UID      : {player_id}
-└──────────────────────────┘
-{uc_code_display}┌──────────────────────────┐
-│ Status      : Due Purchase
-│ Price       : {price:.2f} BDT
-│ Due Balance : {old_balance:.2f} + {price:.2f}
-│ New Due     : {new_balance:.2f} BDT
-│ Duration    : {time_taken}
-└── ⚡ Powered by {credit} ──┘
-``` ✓ আপনার টপ আপ সম্পন্ন হয়েছে⋆˚꩜｡"""
-                    
-                    else:
-                        uc_code_display = f"{selected_voucher_code}\n" if selected_voucher_code else ""
-                        status_text = "Used Given UC" if is_voucher_product else "Paid ✓"
-                        response = f"""```
-❍ {product_info['display_name']} 💎 TOPUP DONE ✓
-┌──────────────────────────┐
-│ Order ID : #{order_id}
-│ User     : {player_name}
-│ UID      : {player_id}
-└──────────────────────────┘
-{uc_code_display}┌──────────────────────────┐
-│ Status      : {status_text}
-│ Price       : {price:.2f} BDT
-│ Balance     : {old_balance:.2f} - {price:.2f}
-│ New Balance : {new_balance:.2f} BDT
-│ Duration    : {time_taken}
-└── ⚡ Powered by {credit} ──┘
-```✓ আপনার টপ আপ সম্পন্ন হয়েছে⋆˚꩜｡"""
-                    
-                    await processing_msg.delete()
-                    await event.respond(response)
-                    print(f"✅ TP SUCCESS - Order: {order_id}, User: {user_id}, Product: {db_product_name}")
-                
-                else:
-                    # FAILED
-                    should_refund = api_response.get('should_refund', False)
-                    
-                    if should_refund:
-                        refund_balance(user_id, price, is_due_purchase, is_admin)
-                        refund_msg = "✓ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ Hᴀs Bᴇᴇɴ Rᴇғᴜɴᴅᴇᴅ"
-                    else:
-                        refund_msg = "✗ Bᴀʟᴀɴᴄᴇ NOT Rᴇғᴜɴᴅᴇᴅ As Pᴇʀ Pᴏʟɪᴄʏ"
-                    
-                    if is_voucher_product:
-                        batch = api_response.get('batch', [])
-                        failure_reason = batch[0].get('detail', 'Unknown error') if batch else api_response.get('error', 'Unknown error')
-                    else:
-                        failure_reason = api_response.get('error', 'Unknown error')
-                    
-                    uc_code_display = f"{selected_voucher_code}\n" if selected_voucher_code else ""
-                    response = f"""```
-{product_info['display_name']} 💎 TOPUP FAILED ✗
-┌──────────────────────────┐
-│ Order ID : #{order_id}
-│ UID      : {player_id}
-└──────────────────────────┘
-{uc_code_display}┌──────────────────────────┐
-│ Status   : Failed ✗
-│ Duration : {time_taken}
-└── ⚡ Powered by {credit} ──┘
-```✗ দু:খিত কোনো একটি সমস্যা হয়েছে **(˙◠˙)**
 
-**Rᴇᴀsᴏɴ:** {failure_reason}
-**Rᴇғᴜɴᴅ:** {refund_msg}"""
-                    
+                time_taken = format_time_taken(time.time() - start_time)
+
+                if api_success:
+                    if is_voucher_product:
+                        finalize_reserved_codes(order_id, user_id, "delivered")
+
+                    update_transaction_sync(
+                        order_id,
+                        status="success",
+                        player=player_name,
+                        charged=float(price),
+                        voucher_code=selected_voucher_code or "",
+                        duration=time_taken,
+                    )
+
+                    response = render_transaction_message(
+                        "topup_success",
+                        {
+                            "ordered_by": ordered_by,
+                            "username": username,
+                            "user_id": str(user_id),
+                            "time": format_bd_time(),
+                            "player_name": player_name,
+                            "player_uid": player_id,
+                            "duration": time_taken,
+                            "package_name": product_info["display_name"],
+                            "voucher_code": selected_voucher_code or "",
+                            "quantity": 1,
+                            "unit_price": price,
+                            "total_price": price,
+                            "previous_balance": old_balance,
+                            "remaining_balance": new_balance,
+                        },
+                    )
                     await processing_msg.delete()
                     await event.respond(response)
-                    print(f"❌ TP FAILED - Order: {order_id}, Reason: {failure_reason}")
-                    
-            except Exception as e:
-                refund_balance(user_id, price, is_due_purchase, is_admin)
-                error_msg = f"✗ Eʀʀᴏʀ: {str(e)}"
+                    logger.info("TP SUCCESS order=%s user=%s pkg=%s", order_id, user_id, db_product_name)
+                else:
+                    should_refund = bool(api_response.get("should_refund", False))
+                    if is_voucher_product:
+                        if should_refund:
+                            release_reserved_codes(order_id)
+                        else:
+                            finalize_reserved_codes(order_id, user_id, "used")
+
+                    final_bal = old_balance
+                    if should_refund and balance_deducted:
+                        refund_balance(user_id, price, is_due_purchase, is_admin, order_id)
+                        bal_info = f"{format_unicode_money(old_balance)} ʙᴅᴛ (Rᴇꜰᴜɴᴅᴇᴅ)"
+                    elif is_admin:
+                        bal_info = "ᴀᴅᴍɪɴ ᴏʀᴅᴇʀ (ɴᴏ ᴄʜᴀʀɢᴇ)"
+                    else:
+                        final_bal = new_balance
+                        bal_info = f"{format_unicode_money(new_balance)} ʙᴅᴛ"
+
+                    failure_reason = str(api_response.get("error") or "Top-up could not be completed")
+                    if is_voucher_product:
+                        batch = api_response.get("batch", [])
+                        if batch and isinstance(batch, list) and batch[0].get("detail"):
+                            failure_reason = str(batch[0]["detail"])
+
+                    update_transaction_sync(
+                        order_id,
+                        status="failed",
+                        player=player_name,
+                        charged=0.0 if should_refund else float(price),
+                        remaining_balance=float(final_bal),
+                        failure_reason=failure_reason,
+                        duration=time_taken,
+                    )
+
+                    # Failure message NEVER contains voucher code
+                    response = render_transaction_message(
+                        "topup_failure",
+                        {
+                            "ordered_by": ordered_by,
+                            "username": username,
+                            "user_id": str(user_id),
+                            "time": format_bd_time(),
+                            "player_name": player_name,
+                            "player_uid": player_id,
+                            "package_name": product_info["display_name"],
+                            "voucher_code": "",
+                            "failure_reason": failure_reason,
+                            "total_price": price,
+                            "previous_balance": old_balance,
+                            "remaining_balance": final_bal,
+                            "balance_information": bal_info,
+                        },
+                    )
+                    await processing_msg.delete()
+                    await event.respond(response)
+                    logger.warning("TP FAILED order=%s reason=%s", order_id, failure_reason)
+
+            except Exception as exc:
+                if is_voucher_product:
+                    release_reserved_codes(order_id)
                 if balance_deducted:
-                    error_msg += "\n\n▢ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ Hᴀs Bᴇᴇɴ Rᴇғᴜɴᴅᴇᴅ."
-                await processing_msg.edit(error_msg)
-                print(f"❌ TP Exception - User: {user_id}, Error: {e}")
-                import traceback
-                traceback.print_exc()
-    
-# ==================== UC COMMAND ====================
-    
-    @client.on(events.NewMessage(pattern=rf'^{prefix}uc(baki)?\s+(.+)$'))
+                    refund_balance(user_id, price, is_due_purchase, is_admin, order_id)
+                update_transaction_sync(order_id, status="failed", failure_reason=str(exc))
+                logger.error("TP Exception user=%s: %s", user_id, exc, exc_info=True)
+                await processing_msg.edit(f"✗ Eʀʀᴏʀ: {exc}")
+
+    @client.on(events.NewMessage(pattern=rf"^{prefix}uc(baki)?\s+(.+)$"))
     async def uc_handler(event):
-        """UC purchase command - supports multiple products"""
-        
+        """UC purchase command - supports multiple products."""
         ADMIN_IDS = get_admin_ids()
         match = event.pattern_match
         is_due_purchase = match.group(1) is not None
         args_text = match.group(2).strip()
-        
-        # Parse the command arguments
         args = args_text.split()
-        
-        # Build order list: [(product_cmd, quantity), ...]
-        order_items = []
+
+        order_items: List[Tuple[str, int]] = []
         i = 0
         while i < len(args):
             product_cmd = args[i].lower()
-            
-            # Check if product exists
             if product_cmd not in UC_PRODUCT_MAPPING:
-                available = ', '.join(sorted(UC_PRODUCT_MAPPING.keys()))
+                available = ", ".join(sorted(UC_PRODUCT_MAPPING.keys()))
                 await event.respond(f"✗ Iɴᴠᴀʟɪᴅ Pʀᴏᴅᴜᴄᴛ '{product_cmd}'!\n\n**Aᴠᴀɪʟᴀʙʟᴇ:** {available}")
                 return
-            
-            # Check for quantity (next argument if it's a number)
             quantity = 1
             if i + 1 < len(args):
                 try:
                     potential_qty = int(args[i + 1])
                     if potential_qty > 0:
                         quantity = potential_qty
-                        i += 1  # Skip the quantity argument
+                        i += 1
                 except ValueError:
-                    pass  # Not a number, treat as next product
-            
+                    pass
             order_items.append((product_cmd, quantity))
             i += 1
-        
+
         if not order_items:
             await event.respond("✗ Nᴏ Vᴀʟɪᴅ Pʀᴏᴅᴜᴄᴛs Sᴘᴇᴄɪғɪᴇᴅ!")
             return
-        
-        # Validate quantities
+
         for product_cmd, qty in order_items:
             if qty > 50:
-                await event.respond(f"✗ Mᴀxɪᴍᴜᴍ Qᴜᴀɴᴛɪᴛʏ Pᴇʀ Pʀᴏᴅᴜᴄᴛ Is 50!\n▢ {product_cmd}: {qty} (ᴛᴏᴏ ᴍᴀɴʏ)")
+                await event.respond(f"✗ Mᴀxɪᴍᴜᴍ Qᴜᴀɴᴛɪᴛʏ Pᴇʀ Pʀᴏᴅᴜᴄᴛ Is 50!\n▢ {product_cmd}: {qty}")
                 return
-        
+
         user_id = event.sender_id
         chat_id = str(event.chat_id)
         is_admin = user_id in ADMIN_IDS
-        
+
         if is_admin and is_due_purchase:
             await event.respond("✗ Aᴅᴍɪɴs Cᴀɴɴᴏᴛ Usᴇ Dᴜᴇ Pᴜʀᴄʜᴀsᴇ!")
             return
-        
+
         processing_msg = await event.respond("▢ 𝙿𝚛𝚘𝚌𝚎𝚜𝚜𝚒𝚗𝚐 𝚢𝚘𝚞𝚛 𝚄𝙲 𝚘𝚛𝚍𝚎𝚛...")
-        
         user_lock = get_user_lock(user_id)
         if user_lock.locked():
             await processing_msg.edit("▣ Yᴏᴜ Aʟʀᴇᴀᴅʏ Hᴀᴠᴇ Aɴ Oʀᴅᴇʀ Bᴇɪɴɢ Pʀᴏᴄᴇssᴇᴅ!")
             return
-        
+
         async with user_lock:
-            total_price = 0.0
+            total_price = Decimal("0")
             balance_deducted = False
-            old_balance = 0.0
-            new_balance = 0.0
-            reserved_codes = {}  # {product_name: [codes]}
-            
+            old_balance = Decimal("0")
+            new_balance = Decimal("0")
+            order_id = generate_order_id()
+            reserved_codes: Dict[str, List[str]] = {}
+            ordered_by = "Admin" if is_admin else "User"
+            username = ""
+
             try:
                 asyncio.create_task(cleanup_user_lock(user_id, 60))
-                
+
                 user = get_user(user_id)
                 if not is_admin and not user:
                     await processing_msg.edit("✗ Yᴏᴜ Aʀᴇ Nᴏᴛ Rᴇɢɪsᴛᴇʀᴇᴅ!")
                     return
-                
+
+                ordered_by, username = await _sender_meta(event, user)
+
                 if not is_admin:
-                    user_group_id = user.get('group_id', '')
+                    user_group_id = user.get("group_id", "")
                     if user_group_id != chat_id:
                         await processing_msg.edit("✗ 𝙿𝚕𝚎𝚊𝚜𝚎 𝚐𝚘 𝚝𝚘 𝚢𝚘𝚞𝚛 𝚊𝚞𝚝𝚑𝚘𝚛𝚒𝚣𝚎𝚍 𝚐𝚛𝚘𝚞𝚙!")
                         return
-                
-                # Step 1: Validate all products and calculate total price
-                order_details = []  # [(product_name, product_cmd, quantity, price_per_unit, subtotal)]
-                
+
+                order_details = []
                 for product_cmd, quantity in order_items:
                     product_name = UC_PRODUCT_MAPPING[product_cmd]
-                    
-                    # Check product exists
                     product = get_product(product_name)
                     if not product:
                         await processing_msg.edit(f"✗ Pʀᴏᴅᴜᴄᴛ '{product_name}' Nᴏᴛ Fᴏᴜɴᴅ!")
                         return
-                    
-                    # Check stock
-                    code_count = get_code_count(product_name)
+
+                    code_count = get_code_count(product_name) or 0
                     if code_count == 0:
                         await processing_msg.edit(f"✗ **Oᴜᴛ Oғ Sᴛᴏᴄᴋ!**\n\n▢ {product_name} Uɴᴀᴠᴀɪʟᴀʙʟᴇ.")
                         return
-                    
                     if code_count < quantity:
                         await processing_msg.edit(
                             f"✗ **Iɴsᴜғғɪᴄɪᴇɴᴛ Sᴛᴏᴄᴋ!**\n\n"
-                            f"▢ Pʀᴏᴅᴜᴄᴛ: {product_name}\n"
-                            f"▢ Rᴇǫᴜᴇsᴛᴇᴅ: **{quantity}**\n"
-                            f"▢ Aᴠᴀɪʟᴀʙʟᴇ: **{code_count}**"
+                            f"▢ Pʀᴏᴅᴜᴄᴛ: {product_name}\n▢ Rᴇǫᴜᴇsᴛᴇᴅ: **{quantity}**\n▢ Aᴠᴀɪʟᴀʙʟᴇ: **{code_count}**"
                         )
                         return
-                    
-                    # Calculate price
+
                     if not is_admin:
-                        custom_price = get_user_product_price(user_id, product_name)
-                        price_per_unit = custom_price if custom_price is not None else product.get('price', 0.0)
-                        subtotal = price_per_unit * quantity
+                        eff = get_effective_price(user_id, product_name)
+                        ppu = Decimal(str(eff if eff is not None else product.get("price", 0.0)))
+                        subtotal = ppu * Decimal(quantity)
                         total_price += subtotal
                     else:
-                        price_per_unit = 0.0
-                        subtotal = 0.0
-                    
-                    order_details.append((product_name, product_cmd, quantity, price_per_unit, subtotal))
-                
-                # Step 2: Deduct balance
+                        ppu = Decimal("0")
+                        subtotal = Decimal("0")
+
+                    order_details.append((product_name, product_cmd, quantity, ppu, subtotal))
+
                 if not is_admin:
                     success, old_balance, new_balance = await handle_balance_deduction(
-                        user_id, user, total_price, is_due_purchase, is_admin, processing_msg
+                        user_id, user, total_price, is_due_purchase, is_admin, processing_msg, order_id
                     )
                     if not success:
                         return
                     balance_deducted = True
-                
-                # Step 3: Reserve all codes atomically
+
                 for product_name, product_cmd, quantity, _, _ in order_details:
-                    code_success, codes_to_deliver, error_msg = await get_voucher_code_atomic(
-                        product_name, quantity=quantity
+                    code_ok, codes_to_deliver, error_msg = await get_voucher_code_atomic(
+                        product_name, quantity=quantity, order_id=order_id, user_id=user_id, mark_delivered=False
                     )
-                    
-                    if not code_success:
-                        # Log reserved codes for manual recovery
-                        if reserved_codes:
-                            print(f"⚠️ CRITICAL: Order failed mid-process - User: {user_id}")
-                            print(f"Reserved codes that need manual recovery: {reserved_codes}")
-                        
-                        refund_balance(user_id, total_price, is_due_purchase, is_admin)
+                    if not code_ok:
+                        release_reserved_codes(order_id)
+                        if balance_deducted:
+                            refund_balance(user_id, total_price, is_due_purchase, is_admin, order_id)
                         await processing_msg.edit(
-                            f"✗ **Oʀᴅᴇʀ Fᴀɪʟᴇᴅ!**\n\n"
-                            f"Pʀᴏᴅᴜᴄᴛ: {product_name}\n"
-                            f"{error_msg}\n\n"
-                            f"✓ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ Hᴀs Bᴇᴇɴ Rᴇғᴜɴᴅᴇᴅ."
+                            f"✗ **Oʀᴅᴇʀ Fᴀɪʟᴇᴅ!**\n\nPʀᴏᴅᴜᴄᴛ: {product_name}\n{error_msg}\n\n✓ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ Hᴀs Bᴇᴇɴ Rᴇғᴜɴᴅᴇᴅ."
                         )
                         return
-                    
                     reserved_codes[product_name] = codes_to_deliver
-                
-                # Step 4: Build price calculation breakdown
-                calculation_lines = []
-                if not is_admin:
-                    for product_name, product_cmd, quantity, price_per_unit, subtotal in order_details:
-                        calculation_lines.append(f"▢ {product_cmd}UC × {quantity} = {price_per_unit:.2f} × {quantity} = {subtotal:.2f} BDT")
-                    calculation_text = "\n".join(calculation_lines)
-                    calculation_section = f"**❏ Pʀɪᴄᴇ Cᴀʟᴄᴜʟᴀᴛɪᴏɴ:**\n{calculation_text}\n{'━' * 22}\n**➣Tᴏᴛᴀʟ: {total_price:.2f} BDT**\n\n"
-                else:
-                    calculation_section = ""
-                
-                # Step 5: Format and deliver codes
-                codes_sections = []
-                for product_name, product_cmd, quantity, price_per_unit, subtotal in order_details:
-                    codes = reserved_codes[product_name]
-                    codes_text = "\n".join([f"`{code}`" for code in codes])
-                    section = f"{codes_text}\n**{product_cmd}🆄︎🅲︎** x{quantity}:"
-                    codes_sections.append(section)
-                
-                all_codes_text = "\n\n".join(codes_sections)
-                
-                # Step 6: Build response
-                if is_admin:
-                    response = f"""**✓ 𝗔𝗗𝗠𝗜𝗡 𝗢𝗥𝗗𝗘𝗥 𝗗𝗘𝗟𝗜𝗩𝗘𝗥𝗘𝗗**
 
-{all_codes_text}
+                # Render voucher delivery receipt
+                all_codes_flat = [c for cl in reserved_codes.values() for c in cl]
+                total_qty = sum(q for _, _, q, _, _ in order_details)
+                pkg_label = ", ".join(f"{cmd}UC x{q}" for _, cmd, q, _, _ in order_details)
+                unit_display = order_details[0][3] if len(order_details) == 1 else total_price
 
-🔧 **Aᴅᴍɪɴ Oʀᴅᴇʀ - Nᴏ Cʜᴀʀɢᴇ**
-"""
-                elif is_due_purchase:
-                    response = f"""**✓ 𝗗𝗨𝗘 𝗢𝗥𝗗𝗘𝗥 𝗗𝗘𝗟𝗜𝗩𝗘𝗥𝗘𝗗**
+                response = render_transaction_message(
+                    "voucher_delivery",
+                    {
+                        "ordered_by": ordered_by,
+                        "username": username,
+                        "user_id": str(user_id),
+                        "time": format_bd_time(),
+                        "package_name": pkg_label,
+                        "voucher_code": "\n".join(all_codes_flat),
+                        "quantity": total_qty if len(order_details) == 1 else 1,
+                        "unit_price": unit_display,
+                        "total_price": total_price,
+                        "previous_balance": old_balance,
+                        "remaining_balance": new_balance,
+                    },
+                )
 
-{all_codes_text}
-
-{calculation_section}➜ Fᴜʟʟ Bᴀᴋɪ : {total_price:.2f} 𝐁DT
-➜ Tᴏᴛᴀʟ Dᴜᴇ : {old_balance:.2f} + {total_price:.2f} = **{new_balance:.2f} 𝐁DT**
-"""
-                else:
-                    response = f"""**✓ 𝗢𝗥𝗗𝗘𝗥 𝗗𝗘𝗟𝗜𝗩𝗘𝗥𝗘𝗗**
-
-{all_codes_text}
-
-{calculation_section}▢ Bᴀʟᴀɴᴄᴇ : {old_balance:.2f} - {total_price:.2f} = **{new_balance:.2f} BDT**
-"""
-                
                 await processing_msg.delete()
                 await event.respond(response)
-                print(f"✅ UC SUCCESS - User: {user_id}, Items: {len(order_items)}, Total: {total_price:.2f}")
-                
-            except Exception as e:
-                # Log reserved codes for manual recovery
-                if reserved_codes:
-                    print(f"⚠️ CRITICAL: Exception during order - User: {user_id}")
-                    print(f"Reserved codes that need manual recovery: {reserved_codes}")
-                
-                refund_balance(user_id, total_price, is_due_purchase, is_admin)
-                error_msg = f"✗ Eʀʀᴏʀ: {str(e)}"
+
+                # Mark codes as delivered ONLY after Telegram delivery succeeded
+                finalize_reserved_codes(order_id, user_id, "delivered")
+
+                add_transaction_sync(
+                    trxid=order_id,
+                    amount=float(total_price),
+                    gateway="UC_Due" if is_due_purchase else ("UC_Admin" if is_admin else "UC_Balance"),
+                    subtype=pkg_label,
+                    user_id=user_id,
+                    username=username,
+                    operator=ordered_by,
+                    status="delivered",
+                    from_balance=float(total_price if not is_due_purchase and not is_admin else 0),
+                    from_due=float(total_price if is_due_purchase else 0),
+                    package_name=pkg_label,
+                    quantity=total_qty,
+                    unit_price=float(unit_display),
+                    previous_balance=float(old_balance),
+                    remaining_balance=float(new_balance),
+                )
+                logger.info("UC SUCCESS order=%s user=%s items=%s total=%.2f", order_id, user_id, total_qty, float(total_price))
+
+            except Exception as exc:
+                release_reserved_codes(order_id)
                 if balance_deducted:
-                    error_msg += "\n\n✓ Yᴏᴜʀ Bᴀʟᴀɴᴄᴇ Hᴀs Bᴇᴇɴ Rᴇғᴜɴᴅᴇᴅ."
-                await processing_msg.edit(error_msg)
-                print(f"❌ UC Exception - User: {user_id}, Error: {e}")
-                import traceback
-                traceback.print_exc()
+                    refund_balance(user_id, total_price, is_due_purchase, is_admin, order_id)
+                logger.error("UC Exception user=%s: %s", user_id, exc, exc_info=True)
+                await processing_msg.edit(f"✗ Eʀʀᴏʀ: {exc}")

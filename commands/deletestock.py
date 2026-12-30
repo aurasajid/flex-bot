@@ -7,7 +7,10 @@ from firestoredb import (
     product_exists,
     get_product_codes,
     delete_multiple_codes,
-    get_code_count
+    get_code_count,
+    record_activity,
+    execute_query,
+    _get_current_timestamp,
 )
 
 # Product name mapping (command -> database)
@@ -168,10 +171,27 @@ def register(client, prefix):
             
             # Delete codes from database
             delete_success = delete_multiple_codes(product_name, codes_to_delete)
-            
+
             if not delete_success:
                 await processing_msg.edit("✗ Fᴀɪʟᴇᴅ ᴛᴏ ᴅᴇʟᴇᴛᴇ ᴄᴏᴅᴇs! Pʟᴇᴀsᴇ ᴛʀʏ ᴀɢᴀɪɴ.")
                 return
+
+            try:
+                execute_query(
+                    """
+                    INSERT INTO stock_history (product_name, code_preview, action, quantity, operator, details, created_at)
+                    VALUES (?, ?, 'delete', ?, ?, ?, ?)
+                    """,
+                    (product_name, f"{quantity} code(s)", quantity, f"tg:{sender_id}", "Deleted via deletestock command", _get_current_timestamp()),
+                )
+                record_activity(
+                    f"tg:{sender_id}",
+                    "stock_deleted",
+                    product_name,
+                    f"Deleted {quantity} code(s)",
+                )
+            except Exception:
+                pass
             
             # Calculate remaining stock
             remaining_stock = current_stock - quantity

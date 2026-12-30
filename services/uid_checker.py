@@ -80,6 +80,7 @@ def get_api_configs() -> List[Dict[str, Any]]:
             base = dict(defaults[api_id])
             base.update(
                 {
+                    "name": str(item.get("name") or base["name"]).strip()[:60],
                     "url": str(item.get("url") or base["url"]).strip(),
                     "enabled": bool(item.get("enabled", base["enabled"])),
                     "priority": int(item.get("priority", base["priority"])),
@@ -115,7 +116,7 @@ def save_api_configs(configs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         clean.append(
             {
                 "id": api_id,
-                "name": base["name"],
+                "name": str(item.get("name") or base["name"]).strip()[:60] or base["name"],
                 "url": url_val,
                 "parser": base["parser"],
                 "enabled": bool(item.get("enabled", True)),

@@ -65,8 +65,32 @@ def get_rank_tier(rank):
     else:
         return "Silver/Bronze"
 
-async def fetch_player_data(uid: str, server: str = "bd") -> Optional[Dict[str, Any]]:
-    """Fetch player info using the configured 3-API UID lookup service with fallback."""
+async def fetch_player_data(uid: str, server: str = "bd", requester_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """
+    Fetch full Free Fire player profile using the new Raigen/QuickInfo APIs first,
+    and automatically fall back to the existing 3-API UID check service if both fail.
+    """
+    try:
+        from services.player_profile import fetch_player_profile
+
+        prof_res = await fetch_player_profile(str(uid), requester_id=requester_id)
+        if prof_res.get("success") and isinstance(prof_res.get("data"), dict):
+            return {
+                "success": True,
+                "uid": prof_res["data"].get("player_uid", str(uid)),
+                "name": prof_res["data"].get("player_name", ""),
+                "nickname": prof_res["data"].get("player_name", ""),
+                "level": prof_res["data"].get("player_level"),
+                "region": prof_res["data"].get("player_region"),
+                "provider": prof_res.get("provider", ""),
+                "standardized_profile": prof_res["data"],
+            }
+        if prof_res.get("invalid_uid") or prof_res.get("rate_limited"):
+            return prof_res
+    except Exception as exc:
+        logger.warning("Player profile API lookup failed for %s: %s", uid, exc)
+
+    # Preserve existing 3-API UID lookup fallback
     try:
         return await fetch_uid_info(str(uid))
     except Exception as exc:
@@ -130,40 +154,27 @@ def calculate_headshot_rate(headshot_kills, kills):
         return "N/A"
 
 def format_player_profile(data):
-    """Format player lookup response (supports both unified UID APIs and full profile payloads)."""
+    """Format player lookup response (supports standardized profile, existing UID APIs, and legacy payloads)."""
     try:
         credit = get_settings().developer_credit
+
+        # Preferred: standardized profile model rendered via editable template (omits missing fields)
+        if isinstance(data, dict) and isinstance(data.get("standardized_profile"), dict):
+            from services.templates import get_template, render_transaction_message
+            tpl = get_template("player_profile")
+            ctx = dict(data["standardized_profile"])
+            ctx["developer_credit"] = credit
+            return render_transaction_message("player_profile", ctx, content_override=tpl.get("content"))
+
         if "basicinfo" not in data:
-            nickname = data.get("nickname") or data.get("name") or "N/A"
-            player_id = data.get("uid", "N/A")
-            region = data.get("region") or "N/A"
-            level = data.get("level")
-            provider = data.get("provider", "UID Lookup")
-
-            if str(region).upper() == "BD":
-                region_display = "🇧🇩 Bangladesh (BD)"
-            elif region and region != "N/A":
-                region_display = f"🌍 {region}"
-            else:
-                region_display = "N/A"
-
-            lines = [
-                "```",
-                "🎮 Free Fire Player Info",
-                "═══════════════════════════════",
-                f"👤 Nickname  : {nickname}",
-                f"🆔 Player ID : {player_id}",
-                f"🌍 Region    : {region_display}",
-            ]
-            if level is not None:
-                lines.append(f"🏅 Level     : {level}")
-            lines.extend([
-                f"🔎 Source    : {provider}",
-                "═══════════════════════════════",
-                f"⚡ Powered by {credit}",
-                "```",
-            ])
-            return "\n".join(lines)
+            from services.player_profile import format_standardized_profile
+            minimal = {
+                "player_name": data.get("nickname") or data.get("name"),
+                "player_uid": data.get("uid"),
+                "player_region": data.get("region"),
+                "player_level": data.get("level"),
+            }
+            return format_standardized_profile(minimal, footer_credit=credit)
 
         basic = data.get("basicinfo", {})
         pet = data.get("petinfo", {})

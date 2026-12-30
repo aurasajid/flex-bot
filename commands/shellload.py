@@ -4,7 +4,8 @@ Shell Load command - Admin loads product codes by replying to a message containi
 
 import os
 import re
-from firestoredb import product_exists, add_product_codes
+from firestoredb import product_exists
+from services.bot_operations import import_stock_codes
 
 # Product name mapping: command_name -> database_name
 PRODUCT_MAPPING = {
@@ -100,56 +101,39 @@ def register(client, prefix):
                 await event.respond("✗ Nᴏ Vᴀʟɪᴅ 16-ᴅɪɢɪᴛ Cᴏᴅᴇs Fᴏᴜɴᴅ Iɴ Tʜᴇ Mᴇssᴀɢᴇ!\n\nCᴏᴅᴇs Mᴜsᴛ Bᴇ Exᴀᴄᴛʟʏ 16 Dɪɢɪᴛs.")
                 return
             
-            # Send processing message
-            processing_msg = await event.respond(f"⏳ Pʀᴏᴄᴇssɪɴɢ {len(codes)} Cᴏᴅᴇ(s) Fᴏʀ **{product_name}** (Cᴏᴅᴇ: {product_code})...\n\nPʟᴇᴀsᴇ Wᴀɪᴛ...")
-            
-            # Add codes to product in batches to avoid database pressure
-            batch_size = 100  # Process 100 codes at a time
-            total_codes = len(codes)
-            added_count = 0
-            failed_count = 0
-            
-            for i in range(0, total_codes, batch_size):
-                batch = codes[i:i + batch_size]
-                
-                try:
-                    # Add batch to database
-                    if add_product_codes(product_name, batch):
-                        added_count += len(batch)
-                    else:
-                        failed_count += len(batch)
-                    
-                    # Update progress every batch
-                    if total_codes > batch_size and i + batch_size < total_codes:
-                        progress = min(i + batch_size, total_codes)
-                        await processing_msg.edit(
-                            f"⏳ Pʀᴏᴄᴇssɪɴɢ Cᴏᴅᴇs Fᴏʀ **{product_name}** (Cᴏᴅᴇ: {product_code})...\n\n"
-                            f"Pʀᴏɢʀᴇss: {progress}/{total_codes} ({int(progress/total_codes*100)}%)"
-                        )
-                except Exception as e:
-                    failed_count += len(batch)
-                    print(f"✗ Error adding batch: {e}")
-            
-            # Delete processing message
+            # Import via unified service (handles duplicate blocking & stock_history logging)
+            processing_msg = await event.respond(
+                f"⏳ Pʀᴏᴄᴇssɪɴɢ {len(codes)} Cᴏᴅᴇ(s) Fᴏʀ **{product_name}** (Cᴏᴅᴇ: {product_code})..."
+            )
+            res = import_stock_codes(
+                "\n".join(codes),
+                product_name=product_name,
+                auto_detect=False,
+                operator=f"tg:{sender_id}",
+            )
             await processing_msg.delete()
-            
-            # Send final result
-            if added_count > 0:
+
+            added_count = int(res.get("added", 0))
+            dup_count = int(res.get("duplicates_skipped", 0))
+            failed_count = int(res.get("invalid", 0))
+
+            if added_count > 0 or dup_count > 0:
                 response = f"""
 𝙲𝚘𝚍𝚎𝚜 𝙻𝚘𝚊𝚍𝚎𝚍 Sᴜᴄᴄᴇssғᴜʟʟʏ ✓
 
 ▢ **Pʀᴏᴅᴜᴄᴛ:** {product_name}
 ▢ **Cᴏᴅᴇ:** {product_code}
 ✓ **Aᴅᴅᴇᴅ:** {added_count} code(s)
+▢ **Dᴜᴘʟɪᴄᴀᴛᴇs Sᴋɪᴘᴘᴇᴅ:** {dup_count} code(s)
 """
                 if failed_count > 0:
                     response += f"✗ **Fᴀɪʟᴇᴅ:** {failed_count} code(s)\n"
-                
-                response += f"\n▢ **Tᴏᴛᴀʟ Cᴏᴅᴇs Lᴏᴀᴅᴇᴅ:** {added_count}"
-                
                 await event.respond(response)
             else:
-                await event.respond(f"✗ Fᴀɪʟᴇᴅ Tᴏ Lᴏᴀᴅ Cᴏᴅᴇs Fᴏʀ **{product_name}** (Cᴏᴅᴇ: {product_code}). Pʟᴇᴀsᴇ Cʜᴇᴄᴋ Tʜᴇ Lᴏɢs Aɴᴅ Tʀʏ Aɢᴀɪɴ!")
+                await event.respond(
+                    f"✗ Fᴀɪʟᴇᴅ Tᴏ Lᴏᴀᴅ Cᴏᴅᴇs Fᴏʀ **{product_name}** (Cᴏᴅᴇ: {product_code}). "
+                    f"{res.get('error', 'Please check logs and try again.')}"
+                )
                 
         except Exception as e:
             await event.respond(f"✗ Eʀʀᴏʀ Oᴄᴄᴜʀʀᴇᴅ: {str(e)}")
