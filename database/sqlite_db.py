@@ -1,5 +1,5 @@
 """
-Unified SQLite database layer for UCBOT.
+Unified SQLite database layer.
 Thread-safe connection pooling, clean shutdown, schema migrations,
 auditable financial/stock/pricing/signup histories, command configs,
 message templates, payment providers, and duplicate-safe voucher storage.

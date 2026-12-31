@@ -561,6 +561,82 @@ def get_unipin_voucher_summary(search: str = "", status: str = "all") -> List[Di
     return out
 
 
+RATE_FORMAT_SETTING_KEY = "rate_format_config"
+
+DEFAULT_RATE_FORMAT: Dict[str, Any] = {
+    "title": "Unipin Voucher - Price List",
+    "uc_spaces_2": 4,        # spaces after 2-digit UC (20, 36, 80) before 🆄🅲
+    "uc_spaces_3": 2,        # spaces after 3-digit UC (160, 161, 405, 800, 810) before 🆄🅲
+    "uc_spaces_4": 1,        # spaces after 4-digit UC (1625, 2000) before 🆄🅲
+    "after_uc_spaces": 2,    # spaces after 🆄🅲 before ➪
+    "after_arrow_spaces": 2, # spaces after ➪ before price
+    "divider_length": 22,    # length of ─── divider
+    "custom_row_spaces": {}, # {product_name: int extra/fewer spaces before arrow/badge}
+}
+
+
+def get_rate_format_config() -> Dict[str, Any]:
+    from database.sqlite_db import get_setting
+    saved = get_setting(RATE_FORMAT_SETTING_KEY, None)
+    cfg = dict(DEFAULT_RATE_FORMAT)
+    cfg["custom_row_spaces"] = {}
+    if isinstance(saved, dict):
+        if isinstance(saved.get("title"), str) and saved["title"].strip():
+            cfg["title"] = saved["title"].strip()[:100]
+        for k in ("uc_spaces_2", "uc_spaces_3", "uc_spaces_4", "after_uc_spaces", "after_arrow_spaces"):
+            if k in saved:
+                try:
+                    cfg[k] = max(0, min(16, int(saved[k])))
+                except (TypeError, ValueError):
+                    pass
+        if "divider_length" in saved:
+            try:
+                cfg["divider_length"] = max(4, min(40, int(saved["divider_length"])))
+            except (TypeError, ValueError):
+                pass
+        crs = saved.get("custom_row_spaces")
+        if isinstance(crs, dict):
+            clean_crs: Dict[str, int] = {}
+            for pname, val in crs.items():
+                try:
+                    iv = max(0, min(20, int(val)))
+                    clean_crs[str(pname)] = iv
+                except (TypeError, ValueError):
+                    continue
+            cfg["custom_row_spaces"] = clean_crs
+    return cfg
+
+
+def save_rate_format_config(payload: Dict[str, Any], operator: str = "admin") -> Dict[str, Any]:
+    from database.sqlite_db import set_setting
+    cur = get_rate_format_config()
+    if "title" in payload and str(payload["title"]).strip():
+        cur["title"] = str(payload["title"]).strip()[:100]
+    for k in ("uc_spaces_2", "uc_spaces_3", "uc_spaces_4", "after_uc_spaces", "after_arrow_spaces"):
+        if k in payload:
+            try:
+                cur[k] = max(0, min(16, int(payload[k])))
+            except (TypeError, ValueError):
+                pass
+    if "divider_length" in payload:
+        try:
+            cur["divider_length"] = max(4, min(40, int(payload["divider_length"])))
+        except (TypeError, ValueError):
+            pass
+    if isinstance(payload.get("custom_row_spaces"), dict):
+        clean_crs: Dict[str, int] = {}
+        for pname, val in payload["custom_row_spaces"].items():
+            try:
+                iv = max(0, min(20, int(val)))
+                clean_crs[str(pname)] = iv
+            except (TypeError, ValueError):
+                continue
+        cur["custom_row_spaces"] = clean_crs
+    set_setting(RATE_FORMAT_SETTING_KEY, cur)
+    record_activity(operator, "rate_format_updated", "rate_format", "Updated rate list spacing")
+    return cur
+
+
 def _fmt_price_num(val: Any) -> str:
     try:
         f = float(val)
@@ -580,13 +656,24 @@ def build_dynamic_rate_message(
     is_special_user: bool = False,
     custom_prices: Optional[Dict[str, float]] = None,
     html_mode: bool = False,
+    format_override: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Build dynamic `prefixrate` output styled with blockquote, UC badges, and category dividers."""
+    """Build dynamic `prefixrate` output styled with blockquote, UC badges, and configurable spacing."""
     import html as _html
     import re
 
     seed_default_catalog()
     custom_prices = custom_prices or {}
+    fmt = get_rate_format_config()
+    if isinstance(format_override, dict):
+        merged = dict(fmt)
+        for k in ("title", "uc_spaces_2", "uc_spaces_3", "uc_spaces_4", "after_uc_spaces", "after_arrow_spaces", "divider_length"):
+            if k in format_override and format_override[k] is not None:
+                merged[k] = format_override[k]
+        if isinstance(format_override.get("custom_row_spaces"), dict):
+            merged["custom_row_spaces"] = format_override["custom_row_spaces"]
+        fmt = merged
+
     cats = [c for c in list_categories() if c.get("is_active")]
     prods = [p for p in list_catalog_products() if p.get("is_active")]
 
@@ -599,7 +686,24 @@ def build_dynamic_rate_message(
 
     body_lines: List[str] = []
     has_special = False
-    sep = "──────────────────────"
+    sep = "─" * max(4, min(40, int(fmt.get("divider_length", 22))))
+    after_uc_sp = " " * max(0, min(16, int(fmt.get("after_uc_spaces", 2))))
+    after_arrow_sp = " " * max(0, min(16, int(fmt.get("after_arrow_spaces", 2))))
+    crs = fmt.get("custom_row_spaces") if isinstance(fmt.get("custom_row_spaces"), dict) else {}
+
+    def _uc_gap(pname: str, digits: int) -> str:
+        if pname in crs:
+            return " " * max(0, min(20, int(crs[pname])))
+        if digits <= 2:
+            return " " * max(0, min(16, int(fmt.get("uc_spaces_2", 4))))
+        if digits == 3:
+            return " " * max(0, min(16, int(fmt.get("uc_spaces_3", 2))))
+        return " " * max(0, min(16, int(fmt.get("uc_spaces_4", 1))))
+
+    def _label_gap(pname: str) -> str:
+        if pname in crs:
+            return " " * max(0, min(20, int(crs[pname])))
+        return "  "
 
     def _resolve_price(item: Dict[str, Any]) -> tuple[float, str]:
         nonlocal has_special
@@ -638,10 +742,12 @@ def build_dynamic_rate_message(
             uc_match = re.match(r"^(\d+)\s*UC$", pname, re.I)
             if is_unipin_cat and uc_match:
                 amt = uc_match.group(1)
-                body_lines.append(f"☞ {amt:<4} 🆄🅲  ➪  {p_str} BDT")
+                gap = _uc_gap(pname, len(amt))
+                body_lines.append(f"☞ {amt}{gap}🆄🅲{after_uc_sp}➪{after_arrow_sp}{p_str} BDT")
             else:
                 label = _html.escape(disp) if html_mode else disp
-                body_lines.append(f"☞ {label}  ➪  {p_str} BDT")
+                gap = _label_gap(pname)
+                body_lines.append(f"☞ {label}{gap}➪{after_arrow_sp}{p_str} BDT")
 
     uncat = sorted(by_cat.get(None, []), key=lambda x: str(x.get("display_name") or x["product_name"]).lower())
     if uncat:
@@ -650,11 +756,13 @@ def build_dynamic_rate_message(
         body_lines.append("Other Products")
         body_lines.append(sep)
         for item in uncat:
-            disp = str(item.get("display_name") or item["product_name"])
+            pname = str(item["product_name"])
+            disp = str(item.get("display_name") or pname)
             price_val, mark = _resolve_price(item)
             p_str = _fmt_price_num(price_val) + mark
             label = _html.escape(disp) if html_mode else disp
-            body_lines.append(f"☞ {label}  ➪  {p_str} BDT")
+            gap = _label_gap(pname)
+            body_lines.append(f"☞ {label}{gap}➪{after_arrow_sp}{p_str} BDT")
 
     if has_special:
         body_lines.append("")
@@ -662,7 +770,7 @@ def build_dynamic_rate_message(
 
     inner = "\n".join(body_lines).strip()
     credit = get_settings().developer_credit
-    title = "Unipin Voucher - Price List"
+    title = str(fmt.get("title") or "Unipin Voucher - Price List")
 
     if html_mode:
         return (

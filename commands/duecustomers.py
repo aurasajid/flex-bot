@@ -75,9 +75,10 @@ def register(client, prefix):
 
 Hᴇʀᴇ Is Yᴏᴜʀ Dᴜᴇ Cᴜsᴛᴏᴍᴇʀ's Lɪsᴛ."""
             
+            from config.settings import get_settings
             footer_template = f"""
 Tᴏᴛᴀʟ Dᴜᴇ: {total_due_amount:.2f}
-Pᴏᴡᴇʀᴇᴅ Bʏ : Fʟᴀsʜ-UCBOT⚡"""
+Pᴏᴡᴇʀᴇᴅ Bʏ : {get_settings().bot_name}"""
             
             # Split customers into chunks that fit within message limit
             messages_to_send = []

@@ -9,12 +9,13 @@ from fastapi.responses import RedirectResponse
 
 from admin.routes import router as admin_router
 from api_routes import router as api_router
+from config.settings import get_settings
 
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     app = FastAPI(
-        title="UCBot Admin & API",
+        title=f"{get_settings().bot_name} Admin & API",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

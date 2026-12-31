@@ -1,5 +1,6 @@
 """
-Application-wide logging configuration with sensitive-data scrubbing
+Application-wide logging configuration with sensitive-data scrubbing,
+1 MB auto-clearing log file, quiet terminal (warnings, errors, transactions only),
 and an in-memory ring buffer for the Admin Panel.
 """
 
@@ -10,15 +11,25 @@ import os
 import re
 from collections import deque
 from datetime import datetime, timezone
-from logging.handlers import RotatingFileHandler
 from threading import Lock
 from typing import Callable, Deque, Dict, List, Optional
 
 
 _LOG_BUFFER_MAX = 500
+_LOG_FILE_MAX_BYTES = 1 * 1024 * 1024  # 1 MB auto-clear threshold
 _log_buffer: Deque[Dict[str, str]] = deque(maxlen=_LOG_BUFFER_MAX)
 _buffer_lock = Lock()
 _configured = False
+
+
+def _bot_logger_name() -> str:
+    """Resolve logger root name dynamically from BOT_NAME in environment."""
+    return os.getenv("BOT_NAME", "Bot").strip() or "Bot"
+
+
+def _log_filename() -> str:
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", _bot_logger_name()).strip("_").lower() or "bot"
+    return f"{slug}.log"
 
 
 class SensitiveDataFilter(logging.Filter):
@@ -58,6 +69,85 @@ class SensitiveDataFilter(logging.Filter):
         return True
 
 
+class TerminalTransactionFilter(logging.Filter):
+    """Only emit WARNING, ERROR, CRITICAL, or transaction-related INFO logs to the terminal."""
+
+    _TX_PATTERN = re.compile(
+        r"\b("
+        r"tx|trx|trxid|order|topup|top-up|tp success|tp failed|uc success|uc failed|"
+        r"purchase|payment|invoice|verify|verified|manual_tx|credited|claimed|"
+        r"reversed|reversal|refund|refunded|deduct|balance|baki|due|deliver|voucher|"
+        r"sms verification|adding\s+\d"
+        r")\b",
+        re.I,
+    )
+
+    _TX_LOGGERS = (
+        ".uc",
+        ".shell",
+        ".verify",
+        ".pay",
+        ".adminverify",
+        ".addbalance",
+        ".baki",
+        ".bakiclear",
+        ".bakilimit",
+        ".resetbaki",
+        ".manual_tx",
+        ".tx",
+    )
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.WARNING:
+            return True
+        if record.levelno >= logging.INFO:
+            if getattr(record, "is_transaction", False):
+                return True
+            lname = (record.name or "").lower()
+            msg = ""
+            try:
+                msg = record.getMessage()
+            except Exception:
+                msg = str(record.msg)
+            if any(lname.endswith(suffix) for suffix in self._TX_LOGGERS) and self._TX_PATTERN.search(msg):
+                return True
+            if self._TX_PATTERN.search(msg):
+                # Exclude noisy startup/config lines that happen to mention words like "balance"
+                if any(skip in msg.lower() for skip in ("module ", "loaded=", "seeded", "initialized", "listening on", "starting ")):
+                    return False
+                return True
+        return False
+
+
+class AutoClearFileHandler(logging.FileHandler):
+    """File handler that automatically clears (truncates) the log file when it reaches max_bytes (1 MB)."""
+
+    def __init__(self, filename: str, max_bytes: int = _LOG_FILE_MAX_BYTES, encoding: str = "utf-8") -> None:
+        self.max_bytes = max_bytes
+        super().__init__(filename, mode="a", encoding=encoding)
+        self._maybe_clear()
+
+    def _maybe_clear(self) -> None:
+        try:
+            if os.path.exists(self.baseFilename) and os.path.getsize(self.baseFilename) >= self.max_bytes:
+                if self.stream is not None:
+                    self.stream.flush()
+                    self.stream.seek(0)
+                    self.stream.truncate(0)
+                else:
+                    with open(self.baseFilename, "w", encoding=self.encoding or "utf-8"):
+                        pass
+        except Exception:
+            pass
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self._maybe_clear()
+        except Exception:
+            pass
+        super().emit(record)
+
+
 class MemoryBufferHandler(logging.Handler):
     """Stores recent formatted log entries in memory for the Admin Panel."""
 
@@ -92,7 +182,6 @@ def setup_logging(
     root_logger.setLevel(numeric_level)
 
     if not _configured:
-        # Clear any pre-existing handlers (e.g. from imported modules)
         root_logger.handlers.clear()
 
         formatter = logging.Formatter(
@@ -100,11 +189,12 @@ def setup_logging(
             datefmt="%Y-%m-%d %H:%M:%S",
         )
         secret_filter = SensitiveDataFilter(secret_provider=secret_provider)
+        terminal_filter = TerminalTransactionFilter()
 
-        file_handler = RotatingFileHandler(
-            os.path.join(log_dir, "ucbot.log"),
-            maxBytes=5 * 1024 * 1024,
-            backupCount=5,
+        log_path = os.path.join(log_dir, _log_filename())
+        file_handler = AutoClearFileHandler(
+            log_path,
+            max_bytes=_LOG_FILE_MAX_BYTES,
             encoding="utf-8",
         )
         file_handler.setFormatter(formatter)
@@ -113,6 +203,7 @@ def setup_logging(
         console_handler = logging.StreamHandler()
         console_handler.setFormatter(formatter)
         console_handler.addFilter(secret_filter)
+        console_handler.addFilter(terminal_filter)
 
         mem_formatter = logging.Formatter("%(message)s")
         mem_handler = MemoryBufferHandler()
@@ -128,10 +219,11 @@ def setup_logging(
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+        logging.getLogger("uvicorn.error").setLevel(logging.WARNING)
 
         _configured = True
 
-    return logging.getLogger("UCBot")
+    return logging.getLogger(_bot_logger_name())
 
 
 def get_recent_logs(

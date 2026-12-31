@@ -95,7 +95,7 @@ class Settings:
     admin_log_chat: str = ""
 
     # Branding & Developer Credit
-    bot_name: str = "UCBot"
+    bot_name: str = "Bot"
     developer_credit: str = "Flex Solutions"
 
     # Database
@@ -216,7 +216,7 @@ def _load_from_env() -> Settings:
         command_prefix=os.getenv("COMMAND_PREFIX", ".") or ".",
         admin_ids=_parse_int_list(os.getenv("ADMIN_IDS", "")),
         admin_log_chat=os.getenv("ADMIN_LOG_CHAT", "").strip(),
-        bot_name=os.getenv("BOT_NAME", "UCBot").strip() or "UCBot",
+        bot_name=os.getenv("BOT_NAME", "Bot").strip() or "Bot",
         developer_credit=os.getenv("DEVELOPER_CREDIT", "Flex Solutions").strip() or "Flex Solutions",
         db_path=_default_db_path(),
         admin_enabled=_parse_bool(os.getenv("ADMIN_ENABLED"), default=True),

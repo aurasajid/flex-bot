@@ -1107,8 +1107,9 @@
           </div>
 
           <div class="tabs">
-            <button class="tab-btn active" onclick="switchPricingTab('global', this)">Normal rates</button>
-            <button class="tab-btn" onclick="switchPricingTab('special', this)">Special customer rates</button>
+            <button class="tab-btn active" onclick="switchPricingTab('global', this)">Normal &amp; special rates</button>
+            <button class="tab-btn" onclick="switchPricingTab('preview', this)">Live preview &amp; spacing</button>
+            <button class="tab-btn" onclick="switchPricingTab('special', this)">Customer overrides</button>
             <button class="tab-btn" onclick="switchPricingTab('history', this)">Pricing history</button>
           </div>
 
@@ -1121,6 +1122,102 @@
                 <thead><tr><th>ID</th><th>Product</th><th>Category</th><th class="right">Stock</th><th class="right">Normal (BDT)</th><th class="right">Special (BDT)</th><th class="right">Actions</th></tr></thead>
                 <tbody id="prGlobalBody"></tbody>
               </table>
+            </div>
+          </div>
+
+          <div id="prTabPreview" style="display:none">
+            <div class="grid-12-7">
+              <div>
+                <div class="card" style="padding:16px;margin-bottom:12px;background:var(--bg-elevated);">
+                  <div style="font-weight:600;font-size:13px;margin-bottom:12px;">Rate list spacing controls</div>
+                  <div class="field" style="margin-bottom:12px;">
+                    <label>Header title</label>
+                    <input type="text" id="rfTitle" oninput="debouncedRefreshRatePreview()" />
+                  </div>
+                  <div class="form-row">
+                    <div class="field">
+                      <label>2-digit UC spaces (20, 36, 80)</label>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfUc2',-1)">−</button>
+                        <input type="number" id="rfUc2" min="0" max="16" style="text-align:center;" oninput="debouncedRefreshRatePreview()" />
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfUc2',1)">+</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>3-digit UC spaces (160–810)</label>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfUc3',-1)">−</button>
+                        <input type="number" id="rfUc3" min="0" max="16" style="text-align:center;" oninput="debouncedRefreshRatePreview()" />
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfUc3',1)">+</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>4-digit UC spaces (1625+)</label>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfUc4',-1)">−</button>
+                        <input type="number" id="rfUc4" min="0" max="16" style="text-align:center;" oninput="debouncedRefreshRatePreview()" />
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfUc4',1)">+</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <div class="field">
+                      <label>Spaces after 🆄🅲</label>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfAfterUc',-1)">−</button>
+                        <input type="number" id="rfAfterUc" min="0" max="16" style="text-align:center;" oninput="debouncedRefreshRatePreview()" />
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfAfterUc',1)">+</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>Spaces after ➪</label>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfAfterArrow',-1)">−</button>
+                        <input type="number" id="rfAfterArrow" min="0" max="16" style="text-align:center;" oninput="debouncedRefreshRatePreview()" />
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfAfterArrow',1)">+</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>Divider length</label>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfDivider',-1)">−</button>
+                        <input type="number" id="rfDivider" min="4" max="40" style="text-align:center;" oninput="debouncedRefreshRatePreview()" />
+                        <button type="button" class="btn btn-sm" onclick="stepRf('rfDivider',1)">+</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="toolbar" style="margin-top:12px;margin-bottom:0;">
+                    <button type="button" class="btn btn-sm" onclick="resetRateFormatDefaults()">Reset defaults</button>
+                    <div class="toolbar-spacer"></div>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="saveRateFormat()">Save format</button>
+                  </div>
+                </div>
+
+                <div class="card" style="padding:16px;margin-bottom:0;background:var(--bg-elevated);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                    <span style="font-weight:600;font-size:13px;">Per-product fine spacing</span>
+                    <button type="button" class="btn btn-sm" onclick="clearCustomRowSpaces()">Clear overrides</button>
+                  </div>
+                  <div id="rfProductSpacesList" style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;"></div>
+                </div>
+              </div>
+
+              <div class="card" style="padding:16px;margin-bottom:0;background:var(--bg-elevated);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+                  <div>
+                    <div style="font-weight:600;font-size:13px;">Live Telegram preview</div>
+                    <div style="font-size:11px;color:var(--text-muted);">Matches exact output of Telegram rate command</div>
+                  </div>
+                  <select id="rfPreviewMode" onchange="refreshRatePreview()" style="height:28px;font-size:12px;">
+                    <option value="normal">Normal rates</option>
+                    <option value="special">Special rates</option>
+                  </select>
+                </div>
+                <div class="tg-stage">
+                  <div class="tg-bubble" id="rfPreviewBubble" style="white-space:pre-wrap;font-family:inherit;line-height:1.55;"></div>
+                  <div class="tg-time-stamp">Telegram blockquote preview</div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1648,12 +1745,12 @@
     const html = document.documentElement;
     const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
     html.setAttribute("data-theme", next);
-    localStorage.setItem("ucbot_theme", next);
+    localStorage.setItem("bot_theme", next);
     el("themeBtn").textContent = next === "dark" ? "Light mode" : "Dark mode";
   }
 
   (function initTheme() {
-    const saved = localStorage.getItem("ucbot_theme") || "dark";
+    const saved = localStorage.getItem("bot_theme") || localStorage.getItem("ucbot_theme") || "dark";
     document.documentElement.setAttribute("data-theme", saved);
     el("themeBtn").textContent = saved === "dark" ? "Light mode" : "Dark mode";
   })();
@@ -2278,8 +2375,123 @@
     document.querySelectorAll("#sec-pricing .tab-btn").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     el("prTabGlobal").style.display = tab === "global" ? "block" : "none";
+    el("prTabPreview").style.display = tab === "preview" ? "block" : "none";
     el("prTabSpecial").style.display = tab === "special" ? "block" : "none";
     el("prTabHistory").style.display = tab === "history" ? "block" : "none";
+    if (tab === "preview") loadRateFormatEditor();
+  }
+
+  // Rate list spacing & live preview
+  state.rateFormat = { title: "Unipin Voucher - Price List", uc_spaces_2: 4, uc_spaces_3: 2, uc_spaces_4: 1, after_uc_spaces: 2, after_arrow_spaces: 2, divider_length: 22, custom_row_spaces: {} };
+  state.rateFormatProducts = [];
+
+  async function loadRateFormatEditor() {
+    const res = await api("/admin/api/pricing/rate-format");
+    state.rateFormat = res.config || state.rateFormat;
+    state.rateFormatProducts = res.products || [];
+    el("rfTitle").value = state.rateFormat.title || "Unipin Voucher - Price List";
+    el("rfUc2").value = state.rateFormat.uc_spaces_2 ?? 4;
+    el("rfUc3").value = state.rateFormat.uc_spaces_3 ?? 2;
+    el("rfUc4").value = state.rateFormat.uc_spaces_4 ?? 1;
+    el("rfAfterUc").value = state.rateFormat.after_uc_spaces ?? 2;
+    el("rfAfterArrow").value = state.rateFormat.after_arrow_spaces ?? 2;
+    el("rfDivider").value = state.rateFormat.divider_length ?? 22;
+    renderRfProductSpaces();
+    const isSpec = el("rfPreviewMode")?.value === "special";
+    renderRfPreviewText(isSpec ? res.preview_special : res.preview_normal);
+  }
+
+  function _collectRateFormat() {
+    return {
+      title: el("rfTitle").value.trim() || "Unipin Voucher - Price List",
+      uc_spaces_2: Math.max(0, Math.min(16, Number(el("rfUc2").value || 0))),
+      uc_spaces_3: Math.max(0, Math.min(16, Number(el("rfUc3").value || 0))),
+      uc_spaces_4: Math.max(0, Math.min(16, Number(el("rfUc4").value || 0))),
+      after_uc_spaces: Math.max(0, Math.min(16, Number(el("rfAfterUc").value || 0))),
+      after_arrow_spaces: Math.max(0, Math.min(16, Number(el("rfAfterArrow").value || 0))),
+      divider_length: Math.max(4, Math.min(40, Number(el("rfDivider").value || 22))),
+      custom_row_spaces: state.rateFormat.custom_row_spaces || {}
+    };
+  }
+
+  function stepRf(inputId, delta) {
+    const inp = el(inputId);
+    const min = Number(inp.min || 0);
+    const max = Number(inp.max || 16);
+    inp.value = Math.max(min, Math.min(max, Number(inp.value || 0) + delta));
+    refreshRatePreview();
+  }
+
+  function renderRfProductSpaces() {
+    const list = el("rfProductSpacesList");
+    if (!list) return;
+    const crs = state.rateFormat.custom_row_spaces || {};
+    list.innerHTML = (state.rateFormatProducts || []).map((p) => {
+      const pname = p.product_name;
+      const val = Object.prototype.hasOwnProperty.call(crs, pname) ? crs[pname] : null;
+      return `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px;border:1px solid var(--border);border-radius:8px;font-size:12px;">
+          <span class="mono">${escapeHtml(pname)} <span style="color:var(--text-muted)">${escapeHtml(p.display_name || "")}</span></span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span class="mono" style="font-size:11px;color:var(--text-muted);min-width:44px;text-align:center;">${val === null ? "auto" : val + " sp"}</span>
+            <button type="button" class="btn btn-sm" style="height:24px;padding:0 8px;" onclick='adjustRowSpace(${JSON.stringify(pname)}, -1)'>−</button>
+            <button type="button" class="btn btn-sm" style="height:24px;padding:0 8px;" onclick='adjustRowSpace(${JSON.stringify(pname)}, 1)'>+</button>
+          </div>
+        </div>`;
+    }).join("") || `<div style="color:var(--text-muted);font-size:12px;">No active products</div>`;
+  }
+
+  function adjustRowSpace(pname, delta) {
+    if (!state.rateFormat.custom_row_spaces) state.rateFormat.custom_row_spaces = {};
+    const cur = Object.prototype.hasOwnProperty.call(state.rateFormat.custom_row_spaces, pname)
+      ? state.rateFormat.custom_row_spaces[pname]
+      : (pname.match(/^\d{1,2}\s*UC$/i) ? Number(el("rfUc2").value || 4) : (pname.match(/^\d{3}\s*UC$/i) ? Number(el("rfUc3").value || 2) : 2));
+    state.rateFormat.custom_row_spaces[pname] = Math.max(0, Math.min(20, cur + delta));
+    renderRfProductSpaces();
+    refreshRatePreview();
+  }
+
+  function clearCustomRowSpaces() {
+    state.rateFormat.custom_row_spaces = {};
+    renderRfProductSpaces();
+    refreshRatePreview();
+  }
+
+  function resetRateFormatDefaults() {
+    el("rfTitle").value = "Unipin Voucher - Price List";
+    el("rfUc2").value = 4;
+    el("rfUc3").value = 2;
+    el("rfUc4").value = 1;
+    el("rfAfterUc").value = 2;
+    el("rfAfterArrow").value = 2;
+    el("rfDivider").value = 22;
+    state.rateFormat.custom_row_spaces = {};
+    renderRfProductSpaces();
+    refreshRatePreview();
+  }
+
+  function renderRfPreviewText(text) {
+    const b = el("rfPreviewBubble");
+    if (!b) return;
+    b.textContent = text || "";
+  }
+
+  const debouncedRefreshRatePreview = debounce(() => refreshRatePreview(), 150);
+
+  async function refreshRatePreview() {
+    const cfg = _collectRateFormat();
+    const special = el("rfPreviewMode")?.value === "special";
+    const res = await api("/admin/api/pricing/rate-preview", { method: "POST", body: { special, config: cfg } });
+    renderRfPreviewText(res.preview || "");
+  }
+
+  async function saveRateFormat() {
+    const cfg = _collectRateFormat();
+    const res = await api("/admin/api/pricing/rate-format", { method: "POST", body: cfg });
+    state.rateFormat = res.config || cfg;
+    const isSpec = el("rfPreviewMode")?.value === "special";
+    renderRfPreviewText(isSpec ? res.preview_special : res.preview_normal);
+    toast("Rate list spacing format saved");
   }
 
   function renderPricingTables() {

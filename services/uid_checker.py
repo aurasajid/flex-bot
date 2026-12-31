@@ -150,7 +150,7 @@ def _get_async_client() -> httpx.AsyncClient:
     global _shared_async_client
     if _shared_async_client is None or _shared_async_client.is_closed:
         _shared_async_client = httpx.AsyncClient(
-            headers={"User-Agent": "UCBot-UIDChecker/2.0", "Accept": "application/json"},
+            headers={"User-Agent": f"{get_settings().bot_name}-UIDChecker/2.0", "Accept": "application/json"},
             follow_redirects=True,
         )
     return _shared_async_client

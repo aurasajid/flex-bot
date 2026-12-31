@@ -1,5 +1,5 @@
 """
-UCBOT - Main Application Entry Point
+Main Application Entry Point
 
 Orchestrates:
 - Centralized configuration & validation (.env)
@@ -289,7 +289,7 @@ async def run_application(admin_only: bool = False) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="UCBot Telegram Userbot & Admin Panel")
+    parser = argparse.ArgumentParser(description=f"{get_settings().bot_name} Telegram Userbot & Admin Panel")
     parser.add_argument(
         "--admin-only",
         action="store_true",

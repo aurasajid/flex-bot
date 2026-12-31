@@ -35,7 +35,8 @@ from telethon import events
 
 import database as db
 
-logger = logging.getLogger("FlashBot")
+from config.settings import get_settings
+logger = logging.getLogger(f"{get_settings().bot_name}.ratemanage")
 
 # ═══════════════════════════════════════════════════════════
 #  PRODUCT SHORTCUT MAP  →  exact DB product_name

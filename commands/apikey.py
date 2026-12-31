@@ -15,7 +15,8 @@ from typing import Optional
 import database as db
 from telethon import events
 
-logger = logging.getLogger("FlashBot")
+from config.settings import get_settings
+logger = logging.getLogger(f"{get_settings().bot_name}.apikey")
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 

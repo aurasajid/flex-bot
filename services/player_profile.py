@@ -851,7 +851,7 @@ def _get_client() -> httpx.AsyncClient:
     if _shared_client is None or _shared_client.is_closed:
         limits = httpx.Limits(max_keepalive_connections=10, max_connections=20)
         _shared_client = httpx.AsyncClient(
-            headers={"User-Agent": "UCBot-PlayerProfile/2.0", "Accept": "application/json"},
+            headers={"User-Agent": f"{os.getenv('BOT_NAME', 'Bot')}-PlayerProfile/2.0", "Accept": "application/json"},
             follow_redirects=False,
             limits=limits,
         )

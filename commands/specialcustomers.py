@@ -65,6 +65,7 @@ def register(client, prefix):
             user_list = "\n\n".join(user_lines)
             
             # Build response message without code block
+            from config.settings import get_settings
             response = f"""Dᴇᴀʀ {sender_name},
 
 Hᴇʀᴇ Is Yᴏᴜʀ Sᴘᴇᴄɪᴀʟ Usᴇʀs Lɪsᴛ.
@@ -73,7 +74,7 @@ Hᴇʀᴇ Is Yᴏᴜʀ Sᴘᴇᴄɪᴀʟ Usᴇʀs Lɪsᴛ.
 
 {user_list}
 
-Pᴏᴡᴇʀᴇᴅ Bʏ : Fʟᴀsʜ-UCBOT⚡"""
+Pᴏᴡᴇʀᴇᴅ Bʏ : {get_settings().bot_name}"""
             
             # Edit the processing message with results
             await processing_msg.edit(response)

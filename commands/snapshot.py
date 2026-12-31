@@ -158,13 +158,14 @@ def register(client, prefix):
             else:
                 await processing_msg.edit("⏳ Uᴘʟᴏᴀᴅɪɴɢ Sɴᴀᴘsʜᴏᴛ...")
             
+            from config.settings import get_settings
             caption = f"""✓ **Usᴇʀ Sɴᴀᴘsʜᴏᴛ Cᴏᴍᴘʟᴇᴛᴇᴅ**
 
 ▢ **Tᴏᴛᴀʟ Usᴇʀs:** {processed}
 ▢ **Fɪʟᴇ Sɪᴢᴇ:** {file_size_mb:.2f} MB
 ▢ **Tɪᴍᴇsᴛᴀᴍᴘ:** {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 
-Pᴏᴡᴇʀᴇᴅ Bʏ : Fʟᴀsʜ-Uᴄʙᴏᴛ⚡"""
+Pᴏᴡᴇʀᴇᴅ Bʏ : {get_settings().bot_name}"""
             
             await client.send_file(
                 event.chat_id,
@@ -360,6 +361,7 @@ Pᴏᴡᴇʀᴇᴅ Bʏ : Fʟᴀsʜ-Uᴄʙᴏᴛ⚡"""
             else:
                 await processing_msg.edit("⏳ Uᴘʟᴏᴀᴅɪɴɢ Sɴᴀᴘsʜᴏᴛ...")
             
+            from config.settings import get_settings
             caption = f"""✓ **Sᴛᴏᴄᴋ Sɴᴀᴘsʜᴏᴛ Cᴏᴍᴘʟᴇᴛᴇᴅ**
 
 ▢ **Tᴏᴛᴀʟ Pʀᴏᴅᴜᴄᴛs:** {processed}
@@ -368,7 +370,7 @@ Pᴏᴡᴇʀᴇᴅ Bʏ : Fʟᴀsʜ-Uᴄʙᴏᴛ⚡"""
 ▢ **Fɪʟᴇ Sɪᴢᴇ:** {file_size_mb:.2f} MB
 ▢ **Tɪᴍᴇsᴛᴀᴍᴘ:** {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 
-Pᴏᴡᴇʀᴇᴅ Bʏ : Fʟᴀsʜ-Uᴄʙᴏᴛ⚡"""
+Pᴏᴡᴇʀᴇᴅ Bʏ : {get_settings().bot_name}"""
             
             await client.send_file(
                 event.chat_id,

@@ -74,8 +74,9 @@ Hᴇʀᴇ Is Yᴏᴜʀ Cᴜsᴛᴏᴍᴇʀ Lɪsᴛ.
 
 """
             
+            from config.settings import get_settings
             footer_template = f"""
-Pᴏᴡᴇʀᴇᴅ Bʏ : Fʟᴀsʜ-Uᴄʙᴏᴛ⚡"""
+Pᴏᴡᴇʀᴇᴅ Bʏ : {get_settings().bot_name}"""
             
             # Split customers into chunks that fit within message limit
             messages_to_send = []

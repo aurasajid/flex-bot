@@ -912,6 +912,47 @@ async def api_toggle_special_pricing(request: Request, admin: Dict[str, Any] = D
     return JSONResponse({"success": True, "special_pricing_enabled": enabled})
 
 
+@router.get("/api/pricing/rate-format")
+async def api_get_rate_format(admin: Dict[str, Any] = Depends(require_admin_api)):
+    from services.catalog_manager import build_dynamic_rate_message, get_rate_format_config, list_catalog_products
+    cfg = get_rate_format_config()
+    prods = [
+        {"product_name": p["product_name"], "display_name": p.get("display_name") or p["product_name"]}
+        for p in list_catalog_products()
+        if p.get("is_active")
+    ]
+    return JSONResponse({
+        "config": cfg,
+        "products": prods,
+        "preview_normal": build_dynamic_rate_message(is_special_user=False, html_mode=False),
+        "preview_special": build_dynamic_rate_message(is_special_user=True, html_mode=False),
+    })
+
+
+@router.post("/api/pricing/rate-format")
+async def api_save_rate_format(request: Request, admin: Dict[str, Any] = Depends(require_admin_api)):
+    from services.catalog_manager import build_dynamic_rate_message, save_rate_format_config
+    body = await request.json()
+    saved = save_rate_format_config(body, operator=str(admin.get("u", "admin")))
+    return JSONResponse({
+        "success": True,
+        "config": saved,
+        "preview_normal": build_dynamic_rate_message(is_special_user=False, html_mode=False),
+        "preview_special": build_dynamic_rate_message(is_special_user=True, html_mode=False),
+    })
+
+
+@router.post("/api/pricing/rate-preview")
+async def api_post_rate_preview(request: Request, admin: Dict[str, Any] = Depends(require_admin_api)):
+    from services.catalog_manager import build_dynamic_rate_message
+    body = await request.json()
+    special = bool(body.get("special", False))
+    override = body.get("config") if isinstance(body.get("config"), dict) else None
+    return JSONResponse({
+        "preview": build_dynamic_rate_message(is_special_user=special, html_mode=False, format_override=override),
+    })
+
+
 @router.get("/api/pricing/history")
 async def api_pricing_history(limit: int = 100, admin: Dict[str, Any] = Depends(require_admin_api)):
     return JSONResponse({"history": get_pricing_history(limit=max(1, min(limit, 500)))})
